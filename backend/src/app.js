@@ -23,6 +23,8 @@ import {
   changeTeamLead,
   getTeamDeletePreview,
   deleteTeam,
+  listMyTeams,
+  listTeamMembers,
 } from './modules/teams/teams.service.js';
 import {
   createResourceSchema,
@@ -126,6 +128,22 @@ app.get('/me/dashboard', authenticate, async (req, res, next) => {
   try {
     const dashboard = await getDashboard(req.user);
     return res.json(dashboard);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/teams/my', authenticate, async (req, res, next) => {
+  try {
+    return res.json(await listMyTeams(req.user));
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/teams/:id/members', authenticate, async (req, res, next) => {
+  try {
+    return res.json(await listTeamMembers(req.user, req.params.id));
   } catch (err) {
     next(err);
   }

@@ -39,6 +39,51 @@ async function getFutureTeamBookings(teamId) {
   return result.rows;
 }
 
+export async function listMyTeams(user) {
+  const { rows } = await pool.query(
+    `SELECT t.id, t.name, t.deleted_at, t.created_at,
+            u.id AS lead_user_id, u.name AS lead_name, u.email AS lead_email
+     FROM teams t
+     JOIN users u ON u.id = t.lead_user_id
+     JOIN team_memberships tm
+       ON tm.team_id = t.id
+      AND tm.user_id = $1
+      AND tm.removed_at IS NULL
+     WHERE t.deleted_at IS NULL
+     ORDER BY t.name`,
+    [user.id]
+  );
+  return rows;
+}
+
+export async function listTeamMembers(user, teamId) {
+  const client = await pool.connect();
+
+  try {
+    await client.query('BEGIN');
+    await requireTeamLeadOrAdmin(client, user, teamId);
+
+    const { rows } = await client.query(
+      `SELECT u.id, u.name, u.email, u.designation, tm.added_at, tm.removed_at,
+              (t.lead_user_id = u.id) AS is_lead
+       FROM team_memberships tm
+       JOIN users u ON u.id = tm.user_id
+       JOIN teams t ON t.id = tm.team_id
+       WHERE tm.team_id = $1
+       ORDER BY tm.removed_at NULLS FIRST, is_lead DESC, u.name`,
+      [teamId]
+    );
+
+    await client.query('COMMIT');
+    return rows;
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
 export async function createTeam(user, name) {
   const client = await pool.connect();
 
