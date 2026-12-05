@@ -286,7 +286,7 @@ export default function Admin() {
                 setResourceSearch(event.target.value);
                 setResourceOffset(0);
               }}
-              placeholder="Search name, type, block, floor, or room"
+              placeholder="Search"
               aria-label="Search resources"
             />
           </label>
