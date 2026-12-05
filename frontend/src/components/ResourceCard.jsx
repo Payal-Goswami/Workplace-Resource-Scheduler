@@ -28,6 +28,9 @@ export default function ResourceCard({ resource }) {
           <div>
             <h3>{resource.name}</h3>
             <p>{resource.type.replaceAll('_', ' ').toLowerCase()}</p>
+            {resource.admin_booking_only && (
+              <span className="status-pill admin-only-badge">Admin booking only</span>
+            )}
           </div>
         </div>
         <div className="resource-meta">

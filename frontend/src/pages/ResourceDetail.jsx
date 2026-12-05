@@ -32,13 +32,17 @@ export default function ResourceDetail() {
   const [bookingOpen, setBookingOpen] = useState(false);
   const requestedType = searchParams.get('bookingType');
   const [bookingType, setBookingType] = useState(
-    ['PERSONAL', 'TEAM', 'GROUP_EVENT'].includes(requestedType) ? requestedType : 'PERSONAL'
+    requestedType === 'GROUP_EVENT' && profile?.role !== 'FACILITY_ADMIN'
+      ? 'PERSONAL'
+      : ['PERSONAL', 'TEAM', 'GROUP_EVENT'].includes(requestedType) ? requestedType : 'PERSONAL'
   );
   const [attendees, setAttendees] = useState(() => Number(searchParams.get('attendees')) || 1);
   const [teamId, setTeamId] = useState(() => searchParams.get('teamId') || '');
   const [message, setMessage] = useState(() =>
     searchParams.get('rebookNotice') === 'team_unavailable'
       ? 'Your previous team is no longer available to you as its current lead. Booking type has been changed to Personal.'
+      : requestedType === 'GROUP_EVENT' && profile?.role !== 'FACILITY_ADMIN'
+        ? 'Group events can only be booked by facility admins. Booking type has been changed to Personal.'
       : ''
   );
   const [imageFailed, setImageFailed] = useState(false);
@@ -56,6 +60,9 @@ export default function ResourceDetail() {
     enabled: Boolean(profile),
   });
   const bookableTeams = (teams.data || []).filter((team) => !team.deleted_at);
+  const isAdmin = profile?.role === 'FACILITY_ADMIN';
+  const adminOnlyRoom = Boolean(resource.data?.admin_booking_only);
+  const canBookResource = !adminOnlyRoom || isAdmin;
 
   const slots = resource.data?.slots || [];
   const endTimeOptions = useMemo(() => {
@@ -114,6 +121,7 @@ export default function ResourceDetail() {
     'https://images.unsplash.com/photo-1497366754035-f200968a6e72?auto=format&fit=crop&w=1200&q=80';
 
   function openBooking(slot) {
+    if (!canBookResource) return;
     setSelectedSlot(slot);
     const duration = Number(searchParams.get('duration'));
     if (duration && duration >= 30) {
@@ -129,6 +137,10 @@ export default function ResourceDetail() {
   function submitBooking(event) {
     event.preventDefault();
     if (!selectedSlot) return;
+    if (!canBookResource) {
+      setMessage('This room can only be booked by a facility admin.');
+      return;
+    }
     if (!Number.isInteger(attendees) || attendees < 1) {
       setMessage('Attendee count must be at least 1.');
       return;
@@ -177,6 +189,9 @@ export default function ResourceDetail() {
           <div className="detail-card-body">
             <p className="eyebrow">Room availability</p>
             <h2>{resource.data?.name || (resource.isLoading ? 'Loading resource...' : 'Resource unavailable')}</h2>
+            {adminOnlyRoom && (
+              <span className="status-pill admin-only-badge">Admin booking only</span>
+            )}
             {resource.data?.name && (
               <div className="resource-meta">
                 <span>{resource.data.block ? `Block ${resource.data.block}, Floor ${resource.data.floor}, Room ${resource.data.room_number}` : 'Location unavailable'}</span>
@@ -187,6 +202,11 @@ export default function ResourceDetail() {
             {resource.isError && <div className="error-banner">{resource.error.message}</div>}
             {resource.data?.available === false && (
               <div className="error-banner">This resource is currently unavailable.</div>
+            )}
+            {adminOnlyRoom && !isAdmin && (
+              <p className="helper-text" role="status">
+                Only facility admins can book this room.
+              </p>
             )}
 
             <label className="date-field">
@@ -229,12 +249,15 @@ export default function ResourceDetail() {
                 <button
                   key={slot.start}
                   className={`slot-button ${slot.status.toLowerCase()} ${isSelected ? 'selected' : ''}`}
-                  disabled={!free}
+                  disabled={!free || !canBookResource}
+                  title={free && !canBookResource ? 'Admin booking only' : undefined}
                   onClick={() => openBooking(slot)}
                 >
                   <strong>{new Date(slot.start).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' })}</strong>
                   <span>
-                    {slot.status === 'OWN'
+                    {free && !canBookResource
+                      ? 'Admin only'
+                      : slot.status === 'OWN'
                       ? 'Your booking'
                       : slot.status.charAt(0) + slot.status.slice(1).toLowerCase()}
                   </span>
@@ -270,11 +293,11 @@ export default function ResourceDetail() {
               Booking type
               <select value={bookingType} onChange={(event) => setBookingType(event.target.value)}>
                 <option value="PERSONAL">Personal</option>
-                {(profile?.role === 'FACILITY_ADMIN' || bookableTeams.length > 0) && (
+                {profile?.role === 'FACILITY_ADMIN' && (
                   <option value="GROUP_EVENT">Group Event</option>
                 )}
-                {(profile?.role === 'FACILITY_ADMIN' || bookableTeams.length > 0) && (
-                  <option value="TEAM">Team</option>
+                {((isAdmin || bookableTeams.length > 0) && canBookResource) && (
+                  <option value="TEAM">Team (notifies team members)</option>
                 )}
               </select>
             </label>

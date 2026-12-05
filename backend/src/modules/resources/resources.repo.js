@@ -26,7 +26,8 @@ export async function listResources({
 
   const { rows } = await pool.query(
     `
-      SELECT id, name, type, capacity, description, image_path, block, floor, room_number
+      SELECT id, name, type, capacity, description, image_path, block, floor, room_number,
+             admin_booking_only
       FROM resources
       WHERE is_active = true
         AND ($1::text IS NULL
@@ -62,7 +63,10 @@ export async function listResources({
 
 export async function getResourceById(resourceId) {
   const { rows } = await pool.query(
-    'SELECT id, name, type, capacity, description, image_path, block, floor, room_number, is_active FROM resources WHERE id = $1',
+    `SELECT id, name, type, capacity, description, image_path, block, floor, room_number,
+            is_active, admin_booking_only
+     FROM resources
+     WHERE id = $1`,
     [resourceId]
   );
 
@@ -89,6 +93,7 @@ export async function getResourceAvailability(resourceId, dateStr, currentUserId
       block: resource.block,
       floor: resource.floor,
       room_number: resource.room_number,
+      admin_booking_only: resource.admin_booking_only,
     };
   }
 
@@ -140,6 +145,7 @@ export async function getResourceAvailability(resourceId, dateStr, currentUserId
     block: resource.block,
     floor: resource.floor,
     room_number: resource.room_number,
+    admin_booking_only: resource.admin_booking_only,
     slots,
   };
 }

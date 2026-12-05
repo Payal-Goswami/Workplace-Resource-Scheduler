@@ -58,13 +58,13 @@ async function createTestUser(name, role = 'EMPLOYEE') {
   return { id: authUser.id, token: login.data.session.access_token };
 }
 
-async function createResource(name) {
+async function createResource(name, adminBookingOnly = false) {
   const unique = randomUUID().replaceAll('-', '').slice(0, 20);
   const result = await pool.query(
-    `INSERT INTO resources (name, type, capacity, block, floor, room_number)
-     VALUES ($1, 'MEETING_ROOM', 50, $2, 1, $3)
+    `INSERT INTO resources (name, type, capacity, block, floor, room_number, admin_booking_only)
+     VALUES ($1, 'MEETING_ROOM', 50, $2, 1, $3, $4)
      RETURNING id`,
-    [name || `Integration room ${unique}`, `IT-${unique}`, `R-${unique}`]
+    [name || `Integration room ${unique}`, `IT-${unique}`, `R-${unique}`, adminBookingOnly]
   );
   const id = result.rows[0].id;
   fixtureResourceIds.push(id);
@@ -233,16 +233,79 @@ describe('booking API integration', () => {
     }
   }, 60_000);
 
-  it('allows the lead to create a team booking and rejects a member', async () => {
+  it('allows lead and admin team bookings, shows them to members, and rejects member booking', async () => {
     const resourceId = await createResource();
     const teamId = await createTeam();
-    const slot = nextSlot();
 
-    const leadResponse = await bookingRequest(users.lead, resourceId, slot, 'TEAM', teamId);
+    const leadResponse = await bookingRequest(users.lead, resourceId, nextSlot(), 'TEAM', teamId);
     expect(leadResponse.status).toBe(201);
 
-    const memberResponse = await bookingRequest(users.member, resourceId, nextSlot(1), 'TEAM', teamId);
+    const adminResponse = await bookingRequest(users.admin, resourceId, nextSlot(1), 'TEAM', teamId);
+    expect(adminResponse.status).toBe(201);
+
+    const memberResponse = await bookingRequest(users.member, resourceId, nextSlot(2), 'TEAM', teamId);
     expect(memberResponse.status).toBe(403);
+
+    const memberDashboard = await request(app)
+      .get('/me/dashboard')
+      .set('Authorization', `Bearer ${users.member.token}`);
+    expect(memberDashboard.status).toBe(200);
+    expect(memberDashboard.body.teamBookings.map((booking) => booking.id))
+      .toEqual(expect.arrayContaining([leadResponse.body.id, adminResponse.body.id]));
+  }, 60_000);
+
+  it('allows only facility admins to create Group Event bookings', async () => {
+    const resourceId = await createResource();
+    await createTeam();
+
+    const leadResponse = await bookingRequest(users.lead, resourceId, nextSlot(), 'GROUP_EVENT');
+    expect(leadResponse.status).toBe(403);
+
+    const memberResponse = await bookingRequest(users.member, resourceId, nextSlot(1), 'GROUP_EVENT');
+    expect(memberResponse.status).toBe(403);
+
+    const adminResponse = await bookingRequest(users.admin, resourceId, nextSlot(2), 'GROUP_EVENT');
+    expect(adminResponse.status).toBe(201);
+  }, 60_000);
+
+  it('restricts admin-only rooms for every booking type and returns the flag in resource reads', async () => {
+    const resourceId = await createResource(undefined, true);
+    const teamId = await createTeam();
+    const slot = nextSlot();
+    const resourceRow = await pool.query('SELECT name FROM resources WHERE id = $1', [resourceId]);
+    const resourceName = resourceRow.rows[0].name;
+
+    const publicResources = await request(app)
+      .get(`/resources?q=${encodeURIComponent(resourceName)}`);
+    expect(publicResources.status).toBe(200);
+    expect(publicResources.body.items.find((resource) => resource.id === resourceId))
+      .toMatchObject({ admin_booking_only: true });
+
+    const availability = await request(app)
+      .get(`/resources/${resourceId}/availability?date=${getAvailabilityFilter(slot).date}`)
+      .set('Authorization', `Bearer ${users.other.token}`);
+    expect(availability.status).toBe(200);
+    expect(availability.body.admin_booking_only).toBe(true);
+
+    const adminResources = await request(app)
+      .get(`/admin/resources?q=${encodeURIComponent(resourceName)}`)
+      .set('Authorization', `Bearer ${users.admin.token}`);
+    expect(adminResources.status).toBe(200);
+    expect(adminResources.body.items.find((resource) => resource.id === resourceId))
+      .toMatchObject({ admin_booking_only: true });
+
+    const personalDenied = await bookingRequest(users.other, resourceId, nextSlot(), 'PERSONAL');
+    expect(personalDenied.status).toBe(403);
+
+    const teamDenied = await bookingRequest(users.lead, resourceId, nextSlot(1), 'TEAM', teamId);
+    expect(teamDenied.status).toBe(403);
+
+    const adminPersonal = await bookingRequest(users.admin, resourceId, nextSlot(2), 'PERSONAL');
+    expect(adminPersonal.status).toBe(201);
+    const adminTeam = await bookingRequest(users.admin, resourceId, nextSlot(3), 'TEAM', teamId);
+    expect(adminTeam.status).toBe(201);
+    const adminGroupEvent = await bookingRequest(users.admin, resourceId, nextSlot(4), 'GROUP_EVENT');
+    expect(adminGroupEvent.status).toBe(201);
   }, 60_000);
 
   it('allows the lead to cancel a team booking and rejects a non-lead', async () => {

@@ -101,6 +101,7 @@ button { cursor: pointer; }
 .booking-actions { display: flex; align-items: center; gap: 12px; }
 .status-pill { display: inline-flex; align-items: center; min-height: 24px; border-radius: 20px; background: #edf4ef; color: #3a6857; padding: 4px 9px; font-size: 10px; font-weight: 700; text-transform: capitalize; }
 .status-pill.cancelled, .status-pill.muted { background: #f4eded; color: #8a6262; }
+.status-pill.admin-only-badge { background: #fff3dc; color: #825e19; text-transform: none; }
 
 .toolbar { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
 .search-field { width: min(460px, 70%); height: 42px; display: flex; align-items: center; gap: 8px; border: 1px solid var(--border); background: white; border-radius: 8px; padding: 0 12px; }
@@ -139,6 +140,7 @@ button { cursor: pointer; }
 .slot-button { min-height: 58px; border: 1px solid #dce6e1; border-radius: 6px; background: #edf5f1; display: grid; align-content: center; padding: 7px; text-align: left; }
 .slot-button strong { font-size: 10px; }
 .slot-button span { color: var(--muted); font-size: 9px; margin-top: 4px; }
+.slot-button:disabled { cursor: not-allowed; }
 .slot-button.booked, .slot-button.own, .slot-button.past { background: #f1f3f2; color: #8a9690; }
 .slot-button.selected { border-color: var(--green); box-shadow: inset 0 0 0 1px var(--green); }
 
@@ -149,6 +151,8 @@ button { cursor: pointer; }
 .modal-heading h2 { margin: 3px 0 0; font-size: 18px; }
 .booking-modal label { display: grid; gap: 7px; color: #526159; font-size: 11px; font-weight: 700; }
 .booking-modal input, .booking-modal select { height: 40px; border: 1px solid var(--border); border-radius: 7px; padding: 8px 10px; background: white; }
+.booking-modal label.checkbox-field { display: flex; align-items: center; gap: 8px; }
+.booking-modal input[type="checkbox"] { width: 16px; height: 16px; padding: 0; accent-color: var(--green); }
 .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .time-summary { min-height: 58px; border: 1px solid var(--border); border-radius: 7px; padding: 10px; display: grid; gap: 5px; }
 .time-summary span { color: var(--muted); font-size: 10px; }

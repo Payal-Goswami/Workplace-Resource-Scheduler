@@ -18,6 +18,7 @@ export const createResourceSchema = z.object({
   block: z.string().trim().min(1).max(20),
   floor: z.number().int(),
   room_number: z.string().trim().min(1).max(30),
+  admin_booking_only: z.boolean().optional(),
 });
 
 export const updateResourceSchema = z.object({
@@ -29,6 +30,7 @@ export const updateResourceSchema = z.object({
   block: z.string().trim().min(1).max(20).optional(),
   floor: z.number().int().optional(),
   room_number: z.string().trim().min(1).max(30).optional(),
+  admin_booking_only: z.boolean().optional(),
 }).refine((value) => Object.keys(value).length > 0, {
   message: 'At least one field must be provided',
 });

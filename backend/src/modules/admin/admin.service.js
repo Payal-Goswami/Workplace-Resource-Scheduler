@@ -6,7 +6,7 @@ export async function listAdminResources({ q = null, limit = 25, offset = 0 } = 
   const [resourcesResult, countResult] = await Promise.all([
     pool.query(
       `SELECT id, name, type, capacity, description, image_path,
-              block, floor, room_number, is_active, created_at
+              block, floor, room_number, is_active, admin_booking_only, created_at
        FROM resources
        WHERE ($1::text IS NULL
          OR name ILIKE '%' || $1 || '%' ESCAPE '!'
@@ -44,13 +44,15 @@ export async function listAdminResources({ q = null, limit = 25, offset = 0 } = 
 
 export async function createResource(actorId, input) {
   const client = await pool.connect();
+  const adminBookingOnly = input.admin_booking_only
+    ?? (input.type === 'SEMINAR_HALL' || input.capacity > 100);
 
   try {
     await client.query('BEGIN');
     const result = await client.query(
       `INSERT INTO resources
-        (name, type, capacity, description, image_path, block, floor, room_number)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        (name, type, capacity, description, image_path, block, floor, room_number, admin_booking_only)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
        RETURNING *`,
       [
         input.name,
@@ -61,6 +63,7 @@ export async function createResource(actorId, input) {
         input.block,
         input.floor,
         input.room_number,
+        adminBookingOnly,
       ]
     );
     const resource = result.rows[0];
@@ -77,6 +80,7 @@ export async function createResource(actorId, input) {
           block: resource.block,
           floor: resource.floor,
           room_number: resource.room_number,
+          admin_booking_only: resource.admin_booking_only,
         }),
       ]
     );
@@ -259,6 +263,9 @@ export async function updateResource(actorId, resourceId, input) {
     }
 
     const nextCapacity = input.capacity ?? current.capacity;
+    const nextType = input.type ?? current.type;
+    const nextAdminBookingOnly = input.admin_booking_only
+      ?? (current.admin_booking_only || nextType === 'SEMINAR_HALL' || nextCapacity > 100);
     let conflictingBookings = [];
 
     if (nextCapacity < current.capacity) {
@@ -299,6 +306,7 @@ export async function updateResource(actorId, resourceId, input) {
       ['block', input.block],
       ['floor', input.floor],
       ['room_number', input.room_number],
+      ['admin_booking_only', nextAdminBookingOnly],
     ].filter(([, value]) => value !== undefined);
 
     const values = fields.map(([, value]) => value);
@@ -317,7 +325,11 @@ export async function updateResource(actorId, resourceId, input) {
       [
         actorId,
         resourceId,
-        JSON.stringify({ ...input, resourceName: updateResult.rows[0].name }),
+        JSON.stringify({
+          ...input,
+          admin_booking_only: updateResult.rows[0].admin_booking_only,
+          resourceName: updateResult.rows[0].name,
+        }),
       ]
     );
     await client.query('COMMIT');

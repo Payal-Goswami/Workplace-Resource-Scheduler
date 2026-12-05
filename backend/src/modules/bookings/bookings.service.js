@@ -75,26 +75,11 @@ async function validateTeamBooking(client, user, bookingType, teamId) {
   }
 
   if (bookingType === 'GROUP_EVENT') {
+    if (user.role !== 'FACILITY_ADMIN') {
+      throw new ApiError(403, 'Only facility admins can create a Group Event');
+    }
     if (teamId) {
       throw new ApiError(400, 'Group Event bookings cannot have a team');
-    }
-    if (user.role !== 'FACILITY_ADMIN') {
-      const { rows } = await client.query(
-        `SELECT id FROM teams
-         WHERE lead_user_id = $1
-           AND deleted_at IS NULL
-           AND EXISTS (
-             SELECT 1 FROM team_memberships tm
-             WHERE tm.team_id = teams.id
-               AND tm.user_id = $1
-               AND tm.removed_at IS NULL
-           )
-         LIMIT 1`,
-        [user.id]
-      );
-      if (!rows[0]) {
-        throw new ApiError(403, 'Only team leads or admins can create a Group Event');
-      }
     }
     return;
   }
@@ -199,13 +184,17 @@ export async function insertBooking(user, input) {
     validateSlotTime(input.startTime, input.endTime);
 
     const resourceResult = await client.query(
-      'SELECT id, capacity, is_active FROM resources WHERE id = $1 FOR SHARE',
+      'SELECT id, capacity, is_active, admin_booking_only FROM resources WHERE id = $1 FOR SHARE',
       [input.resourceId]
     );
     const resource = resourceResult.rows[0];
 
     if (!resource || !resource.is_active) {
       throw new ApiError(404, 'Resource not available');
+    }
+
+    if (resource.admin_booking_only && user.role !== 'FACILITY_ADMIN') {
+      throw new ApiError(403, 'This room can only be booked by a facility admin');
     }
 
     if (input.attendees > resource.capacity) {

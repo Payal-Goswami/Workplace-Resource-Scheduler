@@ -108,6 +108,14 @@ export default function AppShell({ title, eyebrow, actions, children }) {
         title: 'Team booking cancelled',
         detail: `${booking.resource_name} · ${formatCancelReason(booking.effective_cancel_reason || booking.cancel_reason)}`,
       })),
+    ...teamBookings
+      .filter((booking) => booking.status === 'CONFIRMED' && new Date(booking.start_time) > new Date())
+      .sort((a, b) => new Date(a.start_time) - new Date(b.start_time))
+      .slice(0, 3)
+      .map((booking) => ({
+        title: 'Team booking scheduled',
+        detail: `${booking.team_name} · ${booking.resource_name} · ${formatIndiaDateTime(booking.start_time)}`,
+      })),
     ...myBookings
       .filter((booking) => booking.status === 'CONFIRMED' && new Date(booking.start_time) > new Date())
       .sort((a, b) => new Date(a.start_time) - new Date(b.start_time))

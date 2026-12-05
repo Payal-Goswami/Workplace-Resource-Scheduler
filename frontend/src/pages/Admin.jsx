@@ -73,6 +73,7 @@ export default function Admin() {
     block: '',
     floor: 1,
     room_number: '',
+    admin_booking_only: false,
   });
   const createDialogRef = useRef(null);
   const editDialogRef = useRef(null);
@@ -125,6 +126,7 @@ export default function Admin() {
         block: '',
         floor: 1,
         room_number: '',
+        admin_booking_only: false,
       });
       showMessage('Resource added.');
       queryClient.invalidateQueries({ queryKey: ['adminResources'] });
@@ -240,6 +242,7 @@ export default function Admin() {
       ...form,
       capacity: Number(form.capacity),
       floor: Number(form.floor),
+      admin_booking_only: form.admin_booking_only,
       description: form.description || null,
       image_path: form.image_path || null,
     });
@@ -571,6 +574,7 @@ export default function Admin() {
                   block: editResource.block,
                   floor: Number(editResource.floor),
                   room_number: editResource.room_number,
+                  admin_booking_only: editResource.admin_booking_only,
                 },
               });
             }}
@@ -583,13 +587,33 @@ export default function Admin() {
               <input value={editResource.name} onChange={(event) => setEditResource({ ...editResource, name: event.target.value })} required />
             </label>
             <label>Capacity
-              <input type="number" min="1" value={editResource.capacity} onChange={(event) => setEditResource({ ...editResource, capacity: event.target.value })} required />
+              <input
+                type="number"
+                min="1"
+                value={editResource.capacity}
+                onChange={(event) => setEditResource((current) => ({
+                  ...current,
+                  capacity: event.target.value,
+                  admin_booking_only: current.admin_booking_only
+                    || current.type === 'SEMINAR_HALL'
+                    || Number(event.target.value) > 100,
+                }))}
+                required
+              />
             </label>
             <label>Description
               <textarea value={editResource.description || ''} onChange={(event) => setEditResource({ ...editResource, description: event.target.value })} maxLength="1000" />
             </label>
             <label>Image URL
               <input type="url" value={editResource.image_path || ''} onChange={(event) => setEditResource({ ...editResource, image_path: event.target.value })} />
+            </label>
+            <label className="checkbox-field">
+              <input
+                type="checkbox"
+                checked={Boolean(editResource.admin_booking_only)}
+                onChange={(event) => setEditResource({ ...editResource, admin_booking_only: event.target.checked })}
+              />
+              <span>Admin-only booking</span>
             </label>
             <div className="form-grid">
               <label>Block<input value={editResource.block} onChange={(event) => setEditResource({ ...editResource, block: event.target.value })} required /></label>
@@ -705,7 +729,16 @@ export default function Admin() {
             </div>
             <label>Resource name<input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} required /></label>
             <label>Room type
-              <select value={form.type} onChange={(event) => setForm({ ...form, type: event.target.value })}>
+              <select
+                value={form.type}
+                onChange={(event) => setForm((current) => ({
+                  ...current,
+                  type: event.target.value,
+                  admin_booking_only: current.admin_booking_only
+                    || event.target.value === 'SEMINAR_HALL'
+                    || Number(current.capacity) > 100,
+                }))}
+              >
                 <option value="MEETING_ROOM">Meeting room</option>
                 <option value="SEMINAR_HALL">Seminar hall</option>
                 <option value="CONFERENCE_ROOM">Conference room</option>
@@ -721,11 +754,32 @@ export default function Admin() {
               <input type="url" value={form.image_path} onChange={(event) => setForm({ ...form, image_path: event.target.value })} />
             </label>
             <div className="form-grid">
-              <label>Capacity<input type="number" min="1" value={form.capacity} onChange={(event) => setForm({ ...form, capacity: event.target.value })} /></label>
+              <label>Capacity
+                <input
+                  type="number"
+                  min="1"
+                  value={form.capacity}
+                  onChange={(event) => setForm((current) => ({
+                    ...current,
+                    capacity: event.target.value,
+                    admin_booking_only: current.admin_booking_only
+                      || current.type === 'SEMINAR_HALL'
+                      || Number(event.target.value) > 100,
+                  }))}
+                />
+              </label>
               <label>Block<input value={form.block} onChange={(event) => setForm({ ...form, block: event.target.value })} required /></label>
               <label>Floor<input type="number" value={form.floor} onChange={(event) => setForm({ ...form, floor: event.target.value })} /></label>
               <label>Room number<input value={form.room_number} onChange={(event) => setForm({ ...form, room_number: event.target.value })} required /></label>
             </div>
+            <label className="checkbox-field">
+              <input
+                type="checkbox"
+                checked={form.admin_booking_only}
+                onChange={(event) => setForm({ ...form, admin_booking_only: event.target.checked })}
+              />
+              <span>Admin-only booking</span>
+            </label>
             {addMutation.isError && <div className="error-banner" role="alert">{addMutation.error.message}</div>}
             <div className="modal-actions">
               <button type="button" className="secondary-button" onClick={() => setOpen(false)}>Cancel</button>
