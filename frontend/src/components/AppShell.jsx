@@ -133,9 +133,61 @@ export default function AppShell({ title, eyebrow, actions, children }) {
     <div className={`app-shell ${sidebarOpen ? '' : 'sidebar-collapsed'}`}>
       <aside className="sidebar">
         <div className="sidebar-heading">
-          <button className="brand" onClick={() => navigate('/dashboard')}>
-            <span className="brand-mark">W</span>
-            <span>Workplace Room Booking System</span>
+          <button
+            className="brand"
+            onClick={() => navigate('/dashboard')}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '10px',
+              textAlign: 'left',
+            }}
+          >
+            <span
+              className="brand-mark"
+              style={{ flexShrink: 0 }}
+            >
+              <svg
+                width="22"
+                height="22"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="#143d2b"
+                strokeWidth="2.4"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                {/* Left Eye */}
+                <path d="M7.5 10.5c.8-1 2.2-1 3 0" />
+                {/* Right Eye */}
+                <path d="M13.5 10.5c.8-1 2.2-1 3 0" />
+                {/* Smile */}
+                <path d="M7.5 14.5c1.5 2.5 7.5 2.5 9 0" />
+              </svg>
+            </span>
+
+            <span style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+              <span
+                style={{
+                  fontSize: '16px',
+                  fontWeight: '700',
+                  color: '#ffffff',
+                  lineHeight: '1.1',
+                }}
+              >
+                GetSet
+              </span>
+              <span
+                style={{
+                  fontSize: '11px',
+                  fontWeight: '400',
+                  color: '#a7c4b5',
+                  lineHeight: '1.2',
+                }}
+              >
+                Grab your space, get to work.
+              </span>
+            </span>
           </button>
           <button
             className="sidebar-close"
