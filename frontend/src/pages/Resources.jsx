@@ -95,7 +95,7 @@ export default function Resources() {
   const items = resources.data?.pages.flatMap((page) => page.items) || [];
 
   return (
-    <AppShell eyebrow="Rooms" title="Resources">
+    <AppShell eyebrow="Rooms" title="">
       <section className="toolbar">
         <label className="search-field">
           <span aria-hidden="true">⌕</span>
