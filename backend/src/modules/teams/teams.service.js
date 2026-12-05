@@ -39,6 +39,34 @@ async function getFutureTeamBookings(teamId) {
   return result.rows;
 }
 
+export function validateAttendeeCapacity(attendees, capacity) {
+  if (attendees > capacity) {
+    throw new ApiError(
+      400,
+      `Attendee count is too high. Room capacity is ${capacity}.`,
+      { capacity }
+    );
+  }
+}
+
+export async function listLeadTeams(user) {
+  const { rows } = await pool.query(
+    `SELECT t.id, t.name, t.created_at,
+            u.id AS lead_user_id, u.name AS lead_name, u.email AS lead_email
+     FROM teams t
+     JOIN users u ON u.id = t.lead_user_id
+     JOIN team_memberships tm
+       ON tm.team_id = t.id
+      AND tm.user_id = $1
+      AND tm.removed_at IS NULL
+     WHERE t.deleted_at IS NULL
+       AND t.lead_user_id = $1
+     ORDER BY t.name`,
+    [user.id]
+  );
+  return rows;
+}
+
 export async function listMyTeams(user) {
   const { rows } = await pool.query(
     `SELECT t.id, t.name, t.deleted_at, t.created_at,
@@ -117,7 +145,30 @@ export async function createTeam(user, name) {
   }
 }
 
-export async function searchUsers(query) {
+export async function searchUsers(user, query) {
+  if (user.role !== 'FACILITY_ADMIN') {
+    const leadResult = await pool.query(
+      `SELECT EXISTS (
+         SELECT 1
+         FROM teams t
+         JOIN team_memberships tm
+           ON tm.team_id = t.id
+          AND tm.user_id = t.lead_user_id
+          AND tm.removed_at IS NULL
+         WHERE t.lead_user_id = $1
+           AND t.deleted_at IS NULL
+       ) AS is_lead`,
+      [user.id]
+    );
+    if (!leadResult.rows[0].is_lead) {
+      throw new ApiError(403, 'Forbidden');
+    }
+  }
+
+  if (query.length < 2) {
+    throw new ApiError(400, 'Search query must be at least 2 characters.');
+  }
+
   const result = await pool.query(
     `SELECT id, email, name, designation
      FROM users
@@ -146,23 +197,16 @@ export async function addTeamMember(user, teamId, targetUserId) {
     }
 
     const existingResult = await client.query(
-      `SELECT id, removed_at
+      `SELECT id
        FROM team_memberships
        WHERE team_id = $1
          AND user_id = $2
-       ORDER BY added_at DESC
+         AND removed_at IS NULL
        LIMIT 1`,
       [teamId, targetUserId]
     );
 
-    if (existingResult.rows[0] && existingResult.rows[0].removed_at !== null) {
-      await client.query(
-        `UPDATE team_memberships
-         SET removed_at = NULL, added_at = now()
-         WHERE id = $1`,
-        [existingResult.rows[0].id]
-      );
-    } else if (!existingResult.rows[0]) {
+    if (!existingResult.rows[0]) {
       await client.query(
         `INSERT INTO team_memberships (team_id, user_id)
          VALUES ($1, $2)`,
@@ -245,9 +289,7 @@ export async function editTeamBookingAttendees(user, bookingId, attendees) {
 
     await requireTeamLeadOrAdmin(client, user, booking.team_id);
 
-    if (attendees > booking.capacity) {
-      throw new ApiError(400, 'Attendees exceed room capacity');
-    }
+    validateAttendeeCapacity(attendees, booking.capacity);
 
     const updateResult = await client.query(
       'UPDATE bookings SET attendees = $1 WHERE id = $2 RETURNING *',
@@ -255,7 +297,7 @@ export async function editTeamBookingAttendees(user, bookingId, attendees) {
     );
 
     await client.query('COMMIT');
-    return updateResult.rows[0];
+    return { ...updateResult.rows[0], room_capacity: booking.capacity };
   } catch (err) {
     await client.query('ROLLBACK');
     throw err;
@@ -288,11 +330,13 @@ export async function changeTeamLead(user, teamId, newLeadId, previousLeadAction
     }
 
     const membershipResult = await client.query(
-      `SELECT id
+      `SELECT team_memberships.id
        FROM team_memberships
-       WHERE team_id = $1
-         AND user_id = $2
-         AND removed_at IS NULL`,
+       JOIN users ON users.id = team_memberships.user_id
+       WHERE team_memberships.team_id = $1
+         AND team_memberships.user_id = $2
+         AND team_memberships.removed_at IS NULL
+         AND users.is_active = true`,
       [teamId, newLeadId]
     );
     if (!membershipResult.rows[0]) {

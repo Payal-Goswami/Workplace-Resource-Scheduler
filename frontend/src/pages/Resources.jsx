@@ -1,20 +1,29 @@
-import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useEffect, useState } from 'react';
+import { useInfiniteQuery } from '@tanstack/react-query';
 import AppShell from '../components/AppShell';
 import ResourceCard from '../components/ResourceCard';
 import { api } from '../lib/api';
 
 export default function Resources() {
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [type, setType] = useState('');
-  const [offset, setOffset] = useState(0);
 
-  const resources = useQuery({
-    queryKey: ['resources', search, type, offset],
-    queryFn: () => api(`/resources?q=${encodeURIComponent(search)}&type=${encodeURIComponent(type)}&limit=12&offset=${offset}`),
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(search.trim()), 250);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  const resources = useInfiniteQuery({
+    queryKey: ['resources', debouncedSearch, type],
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) =>
+      api(`/resources?q=${encodeURIComponent(debouncedSearch)}&type=${encodeURIComponent(type)}&limit=12&offset=${pageParam}`),
+    getNextPageParam: (lastPage) =>
+      lastPage.hasMore ? lastPage.offset + lastPage.limit : undefined,
   });
 
-  const items = resources.data?.items || [];
+  const items = resources.data?.pages.flatMap((page) => page.items) || [];
 
   return (
     <AppShell eyebrow="Rooms" title="Resources">
@@ -23,11 +32,11 @@ export default function Resources() {
           <span aria-hidden="true">⌕</span>
           <input
             value={search}
-            onChange={(event) => { setSearch(event.target.value); setOffset(0); }}
+            onChange={(event) => setSearch(event.target.value)}
             placeholder="Search rooms or features"
           />
         </label>
-        <select value={type} onChange={(event) => { setType(event.target.value); setOffset(0); }}>
+        <select value={type} onChange={(event) => setType(event.target.value)}>
           <option value="">All room types</option>
           <option value="MEETING_ROOM">Meeting rooms</option>
           <option value="SEMINAR_HALL">Seminar halls</option>
@@ -46,7 +55,7 @@ export default function Resources() {
         ))}
       </div>
 
-      {items.length === 0 && !resources.isLoading && (
+      {items.length === 0 && !resources.isLoading && !resources.isError && (
         <div className="empty-state">
           <h3>No matching rooms</h3>
           <p>Try a different name or room type.</p>
@@ -54,12 +63,16 @@ export default function Resources() {
       )}
 
       <div className="load-more-row">
-        {offset > 0 && (
-          <button className="secondary-button" onClick={() => setOffset(Math.max(0, offset - 12))}>Previous</button>
+        {resources.hasNextPage && (
+          <button
+            className="secondary-button"
+            onClick={() => resources.fetchNextPage()}
+            disabled={resources.isFetchingNextPage}
+          >
+            {resources.isFetchingNextPage ? 'Loading...' : 'Load more'}
+          </button>
         )}
-        {items.length === 12 && (
-          <button className="secondary-button" onClick={() => setOffset(offset + 12)}>Load more</button>
-        )}
+        {resources.isFetchNextPageError && <div className="error-banner">{resources.error.message}</div>}
       </div>
     </AppShell>
   );

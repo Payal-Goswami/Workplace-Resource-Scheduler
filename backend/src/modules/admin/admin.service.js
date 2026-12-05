@@ -41,7 +41,7 @@ export async function createResource(actorId, input) {
         actorId,
         resource.id,
         JSON.stringify({
-          name: resource.name,
+          resourceName: resource.name,
           type: resource.type,
           block: resource.block,
           floor: resource.floor,
@@ -116,7 +116,7 @@ export async function disableResource(actorId, resourceId, expectedCount) {
     await client.query('BEGIN');
 
     const resourceResult = await client.query(
-      'SELECT id, is_active FROM resources WHERE id = $1 FOR UPDATE',
+      'SELECT id, name, is_active FROM resources WHERE id = $1 FOR UPDATE',
       [resourceId]
     );
     const resource = resourceResult.rows[0];
@@ -159,7 +159,11 @@ export async function disableResource(actorId, resourceId, expectedCount) {
     await client.query(
       `INSERT INTO audit_logs (actor_id, action, entity, entity_id, details)
        VALUES ($1, 'RESOURCE_DISABLED', 'resource', $2, $3::jsonb)`,
-      [actorId, resourceId, JSON.stringify({ cancelledBookings: currentCount })]
+      [
+        actorId,
+        resourceId,
+        JSON.stringify({ resourceName: resource.name, cancelledBookings: currentCount }),
+      ]
     );
 
     await client.query('COMMIT');
@@ -181,7 +185,7 @@ export async function enableResource(actorId, resourceId) {
       `UPDATE resources
        SET is_active = true
        WHERE id = $1
-       RETURNING id, is_active`,
+       RETURNING id, name, is_active`,
       [resourceId]
     );
 
@@ -191,11 +195,14 @@ export async function enableResource(actorId, resourceId) {
 
     await client.query(
       `INSERT INTO audit_logs (actor_id, action, entity, entity_id, details)
-       VALUES ($1, 'RESOURCE_ENABLED', 'resource', $2, '{}'::jsonb)`,
-      [actorId, resourceId]
+       VALUES ($1, 'RESOURCE_ENABLED', 'resource', $2, $3::jsonb)`,
+      [actorId, resourceId, JSON.stringify({ resourceName: result.rows[0].name })]
     );
     await client.query('COMMIT');
-    return result.rows[0];
+    return {
+      ...result.rows[0],
+      note: 'Previously cancelled bookings are not restored',
+    };
   } catch (err) {
     await client.query('ROLLBACK');
     throw err;
@@ -276,7 +283,11 @@ export async function updateResource(actorId, resourceId, input) {
     await client.query(
       `INSERT INTO audit_logs (actor_id, action, entity, entity_id, details)
        VALUES ($1, 'RESOURCE_UPDATED', 'resource', $2, $3::jsonb)`,
-      [actorId, resourceId, JSON.stringify(input)]
+      [
+        actorId,
+        resourceId,
+        JSON.stringify({ ...input, resourceName: updateResult.rows[0].name }),
+      ]
     );
     await client.query('COMMIT');
     return updateResult.rows[0];
@@ -302,8 +313,9 @@ export async function listAdminTeams() {
   return rows;
 }
 
-export async function listAdminBookings() {
-  const { rows } = await pool.query(
+export async function listAdminBookings({ limit = 25, offset = 0 } = {}) {
+  const [bookingsResult, summaryResult] = await Promise.all([
+    pool.query(
     `SELECT b.*,
             r.name AS resource_name,
             r.block,
@@ -312,13 +324,147 @@ export async function listAdminBookings() {
             u.name AS booker_name,
             u.email AS booker_email,
             u.designation AS booker_designation,
-            t.name AS team_name
+            CASE WHEN t.deleted_at IS NOT NULL THEN 'Team (deleted)' ELSE t.name END AS team_name,
+            CASE
+              WHEN b.cancel_reason = 'USER_CANCELLED'
+                AND cancelling_user.role = 'FACILITY_ADMIN'
+              THEN 'ADMIN_CANCELLED'
+              ELSE b.cancel_reason
+            END AS effective_cancel_reason
      FROM bookings b
      JOIN resources r ON r.id = b.resource_id
      JOIN users u ON u.id = b.created_by
      LEFT JOIN teams t ON t.id = b.team_id
-     ORDER BY b.start_time DESC
-     LIMIT 500`
-  );
-  return rows;
+     LEFT JOIN users cancelling_user ON cancelling_user.id = b.cancelled_by
+     ORDER BY b.start_time DESC, b.id DESC
+     LIMIT $1 OFFSET $2`,
+    [limit, offset]
+    ),
+    pool.query(
+      `SELECT count(*)::integer AS total,
+              count(*) FILTER (WHERE status = 'CONFIRMED')::integer AS confirmed,
+              count(*) FILTER (WHERE status = 'CANCELLED')::integer AS cancelled
+       FROM bookings`
+    ),
+  ]);
+  const summary = summaryResult.rows[0];
+  return {
+    items: bookingsResult.rows,
+    total: summary.total,
+    hasMore: offset + bookingsResult.rows.length < summary.total,
+    limit,
+    offset,
+    summary: {
+      total: summary.total,
+      confirmed: summary.confirmed,
+      cancelled: summary.cancelled,
+    },
+  };
+}
+
+export async function listAdminUsers({ limit = 25, offset = 0 } = {}) {
+  const [usersResult, countResult] = await Promise.all([
+    pool.query(
+      `SELECT id, name, email, designation, role, is_active, created_at
+       FROM users
+       ORDER BY is_active DESC, name, id
+       LIMIT $1 OFFSET $2`,
+      [limit, offset]
+    ),
+    pool.query('SELECT count(*)::integer AS total FROM users'),
+  ]);
+  const total = countResult.rows[0].total;
+  return {
+    items: usersResult.rows,
+    total,
+    hasMore: offset + usersResult.rows.length < total,
+    limit,
+    offset,
+  };
+}
+
+export async function updateUserStatus(actorId, userId, isActive) {
+  if (actorId === userId && !isActive) {
+    throw new ApiError(400, 'You cannot deactivate your own account');
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const userResult = await client.query(
+      'SELECT id, name, email, role, is_active FROM users WHERE id = $1 FOR UPDATE',
+      [userId]
+    );
+    const user = userResult.rows[0];
+    if (!user) {
+      throw new ApiError(404, 'User not found');
+    }
+
+    if (user.is_active !== isActive) {
+      if (!isActive) {
+        const leadResult = await client.query(
+          `SELECT id, name
+           FROM teams
+           WHERE lead_user_id = $1 AND deleted_at IS NULL
+           ORDER BY name`,
+          [userId]
+        );
+        if (leadResult.rows.length > 0) {
+          throw new ApiError(
+            409,
+            'Transfer leadership of active teams before deactivating this user.',
+            leadResult.rows
+          );
+        }
+      }
+
+      await client.query(
+        'UPDATE users SET is_active = $1 WHERE id = $2',
+        [isActive, userId]
+      );
+      await client.query(
+        `INSERT INTO audit_logs (actor_id, action, entity, entity_id, details)
+         VALUES ($1, $2, 'user', $3, $4::jsonb)`,
+        [
+          actorId,
+          isActive ? 'USER_ACTIVATED' : 'USER_DEACTIVATED',
+          userId,
+          JSON.stringify({ email: user.email }),
+        ]
+      );
+    }
+
+    await client.query('COMMIT');
+    return { ...user, is_active: isActive };
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+export async function listAdminAuditLogs({ limit = 25, offset = 0 } = {}) {
+  const [logsResult, countResult] = await Promise.all([
+    pool.query(
+      `SELECT a.id, a.action, a.entity, a.entity_id, a.details, a.created_at,
+              COALESCE(a.details->>'resourceName', r.name, a.details->>'name') AS resource_name,
+              u.name AS actor_name, u.email AS actor_email
+       FROM audit_logs a
+       LEFT JOIN users u ON u.id = a.actor_id
+       LEFT JOIN resources r ON a.entity = 'resource' AND r.id = a.entity_id
+       ORDER BY a.created_at DESC, a.id DESC
+       LIMIT $1 OFFSET $2`,
+      [limit, offset]
+    ),
+    pool.query('SELECT count(*)::integer AS total FROM audit_logs'),
+  ]);
+  const total = countResult.rows[0].total;
+  return {
+    items: logsResult.rows,
+    total,
+    hasMore: offset + logsResult.rows.length < total,
+    limit,
+    offset,
+  };
 }

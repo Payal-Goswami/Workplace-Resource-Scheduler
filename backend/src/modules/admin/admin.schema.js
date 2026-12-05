@@ -36,3 +36,7 @@ export const updateResourceSchema = z.object({
 export const disableResourceSchema = z.object({
   expectedCount: z.number().int().min(0),
 });
+
+export const updateUserStatusSchema = z.object({
+  is_active: z.boolean(),
+});

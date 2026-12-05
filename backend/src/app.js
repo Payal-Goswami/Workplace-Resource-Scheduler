@@ -7,7 +7,11 @@ import { listResources, getResourceAvailability } from './modules/resources/reso
 import { createBookingSchema } from './modules/bookings/bookings.schema.js';
 import { insertBooking, validateBookingRules } from './modules/bookings/bookings.service.js';
 import { cancelBooking, getDashboard } from './modules/bookings/bookings.service.js';
-import { bookingAndCancelRateLimit } from './middleware/bookingRateLimit.js';
+import {
+  adminReadRateLimit,
+  adminWriteRateLimit,
+  bookingAndCancelRateLimit,
+} from './middleware/bookingRateLimit.js';
 import {
   createTeamSchema,
   teamMemberSchema,
@@ -23,6 +27,7 @@ import {
   changeTeamLead,
   getTeamDeletePreview,
   deleteTeam,
+  listLeadTeams,
   listMyTeams,
   listTeamMembers,
 } from './modules/teams/teams.service.js';
@@ -30,6 +35,7 @@ import {
   createResourceSchema,
   updateResourceSchema,
   disableResourceSchema,
+  updateUserStatusSchema,
 } from './modules/admin/admin.schema.js';
 import {
   listAdminResources,
@@ -40,14 +46,20 @@ import {
   updateResource,
   listAdminTeams,
   listAdminBookings,
+  listAdminUsers,
+  updateUserStatus,
+  listAdminAuditLogs,
 } from './modules/admin/admin.service.js';
 
 const app = express();
+const allowedOrigins = process.env.FRONTEND_URL
+  ? process.env.FRONTEND_URL.split(',').map((origin) => origin.trim()).filter(Boolean)
+  : ['http://localhost:5173'];
 
 app.use(express.json());
 app.use(
   cors({
-    origin: process.env.FRONTEND_URL || true,
+    origin: allowedOrigins,
     credentials: true,
   })
 );
@@ -67,8 +79,7 @@ app.get('/resources', async (req, res, next) => {
     const limit = req.query.limit || 12;
     const offset = req.query.offset || 0;
 
-    const rows = await listResources({ q, type, limit, offset });
-    return res.json({ items: rows, count: rows.length, limit: Number(limit), offset: Number(offset) });
+    return res.json(await listResources({ q, type, limit, offset }));
   } catch (err) {
     next(err);
   }
@@ -141,6 +152,17 @@ app.get('/teams/my', authenticate, async (req, res, next) => {
   }
 });
 
+app.get('/teams/lead', authenticate, async (req, res, next) => {
+  try {
+    if (req.user.role === 'FACILITY_ADMIN') {
+      return res.json(await listAdminTeams());
+    }
+    return res.json(await listLeadTeams(req.user));
+  } catch (err) {
+    next(err);
+  }
+});
+
 app.get('/teams/:id/members', authenticate, async (req, res, next) => {
   try {
     return res.json(await listTeamMembers(req.user, req.params.id));
@@ -166,11 +188,7 @@ app.post('/teams', authenticate, async (req, res, next) => {
 app.get('/users/search', authenticate, async (req, res, next) => {
   try {
     const query = String(req.query.q || '').trim();
-    if (!query) {
-      return res.json([]);
-    }
-
-    return res.json(await searchUsers(query));
+    return res.json(await searchUsers(req.user, query));
   } catch (err) {
     next(err);
   }
@@ -199,7 +217,7 @@ app.delete('/teams/:id/members/:userId', authenticate, async (req, res, next) =>
   }
 });
 
-app.patch('/bookings/:id/attendees', authenticate, async (req, res, next) => {
+app.patch('/bookings/:id/attendees', authenticate, bookingAndCancelRateLimit, async (req, res, next) => {
   try {
     const parsed = editAttendeesSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -250,7 +268,12 @@ app.delete('/teams/:id', authenticate, async (req, res, next) => {
   }
 });
 
-const requireAdmin = [authenticate, requireRole('FACILITY_ADMIN')];
+const requireAdmin = [
+  authenticate,
+  requireRole('FACILITY_ADMIN'),
+  adminWriteRateLimit,
+  adminReadRateLimit,
+];
 
 app.get('/admin/health', ...requireAdmin, (req, res) => {
   res.json({ ok: true, role: req.user.role });
@@ -332,7 +355,54 @@ app.get('/admin/teams', ...requireAdmin, async (req, res, next) => {
 
 app.get('/admin/bookings', ...requireAdmin, async (req, res, next) => {
   try {
-    return res.json(await listAdminBookings());
+    const requestedLimit = Number(req.query.limit);
+    const requestedOffset = Number(req.query.offset);
+    const limit = Number.isInteger(requestedLimit)
+      ? Math.min(Math.max(requestedLimit, 1), 100)
+      : 25;
+    const offset = Number.isInteger(requestedOffset) ? Math.max(requestedOffset, 0) : 0;
+    return res.json(await listAdminBookings({ limit, offset }));
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/admin/users', ...requireAdmin, async (req, res, next) => {
+  try {
+    const requestedLimit = Number(req.query.limit);
+    const requestedOffset = Number(req.query.offset);
+    const limit = Number.isInteger(requestedLimit)
+      ? Math.min(Math.max(requestedLimit, 1), 100)
+      : 25;
+    const offset = Number.isInteger(requestedOffset) ? Math.max(requestedOffset, 0) : 0;
+    return res.json(await listAdminUsers({ limit, offset }));
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.patch('/admin/users/:id', ...requireAdmin, async (req, res, next) => {
+  try {
+    const parsed = updateUserStatusSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid request', details: parsed.error.flatten() });
+    }
+
+    return res.json(await updateUserStatus(req.user.id, req.params.id, parsed.data.is_active));
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/admin/audit-logs', ...requireAdmin, async (req, res, next) => {
+  try {
+    const requestedLimit = Number(req.query.limit);
+    const requestedOffset = Number(req.query.offset);
+    const limit = Number.isInteger(requestedLimit)
+      ? Math.min(Math.max(requestedLimit, 1), 100)
+      : 25;
+    const offset = Number.isInteger(requestedOffset) ? Math.max(requestedOffset, 0) : 0;
+    return res.json(await listAdminAuditLogs({ limit, offset }));
   } catch (err) {
     next(err);
   }

@@ -1,41 +1,49 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useParams } from 'react-router-dom';
+import { useParams, useSearchParams } from 'react-router-dom';
 import AppShell from '../components/AppShell';
+import { useAccessibleDialog } from '../hooks/useAccessibleDialog';
 import { api } from '../lib/api';
 import { useAuth } from '../auth/AuthProvider';
-
-function getTodayInIndia() {
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Kolkata',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(new Date());
-}
+import { getIndiaDate, getTodayInIndia } from '../lib/formatters';
 
 export default function ResourceDetail() {
   const { id } = useParams();
+  const [searchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const { profile } = useAuth();
-  const [date, setDate] = useState(getTodayInIndia);
+  const idempotencyRequest = useRef(null);
+  const bookingDialogRef = useRef(null);
+  const [date, setDate] = useState(() => searchParams.get('date') || getTodayInIndia());
   const [selectedSlot, setSelectedSlot] = useState(null);
   const [selectedEndTime, setSelectedEndTime] = useState('');
   const [bookingOpen, setBookingOpen] = useState(false);
-  const [bookingType, setBookingType] = useState('PERSONAL');
-  const [attendees, setAttendees] = useState(1);
-  const [teamId, setTeamId] = useState('');
-  const [message, setMessage] = useState('');
+  const requestedType = searchParams.get('bookingType');
+  const [bookingType, setBookingType] = useState(
+    ['PERSONAL', 'TEAM', 'GROUP_EVENT'].includes(requestedType) ? requestedType : 'PERSONAL'
+  );
+  const [attendees, setAttendees] = useState(() => Number(searchParams.get('attendees')) || 1);
+  const [teamId, setTeamId] = useState(() => searchParams.get('teamId') || '');
+  const [message, setMessage] = useState(() =>
+    searchParams.get('rebookNotice') === 'team_unavailable'
+      ? 'Your previous team is no longer available to you as its current lead. Booking type has been changed to Personal.'
+      : ''
+  );
+  const [imageFailed, setImageFailed] = useState(false);
 
   const resource = useQuery({
     queryKey: ['resource', id, date],
     queryFn: () => api(`/resources/${id}/availability?date=${date}`),
   });
+  const maxBookingDate = getIndiaDate(Date.now() + 14 * 24 * 60 * 60 * 1000);
+  useAccessibleDialog(bookingOpen, bookingDialogRef, () => setBookingOpen(false));
 
   const teams = useQuery({
     queryKey: ['teams'],
-    queryFn: () => api('/teams/my'),
+    queryFn: () => api(profile?.role === 'FACILITY_ADMIN' ? '/admin/teams' : '/teams/lead'),
+    enabled: Boolean(profile),
   });
+  const bookableTeams = (teams.data || []).filter((team) => !team.deleted_at);
 
   const slots = resource.data?.slots || [];
   const endTimeOptions = useMemo(() => {
@@ -59,21 +67,34 @@ export default function ResourceDetail() {
     return options;
   }, [selectedSlot, slots]);
 
+  useEffect(() => {
+    if (!selectedSlot || endTimeOptions.length === 0) return;
+    if (endTimeOptions.some((option) => option.value === selectedEndTime)) return;
+
+    const requestedDuration = Number(searchParams.get('duration'));
+    const preferredOption = requestedDuration
+      ? endTimeOptions.find((option) => option.durationMinutes === requestedDuration)
+      : null;
+    setSelectedEndTime((preferredOption || endTimeOptions[0]).value);
+  }, [selectedSlot, endTimeOptions, selectedEndTime, searchParams]);
+
   const bookingMutation = useMutation({
-    mutationFn: (body) => api('/bookings', {
+    mutationFn: ({ body, idempotencyKey }) => api('/bookings', {
       method: 'POST',
       body: JSON.stringify(body),
-      headers: { 'Idempotency-Key': crypto.randomUUID() },
+      headers: { 'Idempotency-Key': idempotencyKey },
     }),
     onSuccess: () => {
+      idempotencyRequest.current = null;
       setMessage('Your booking is confirmed.');
       setBookingOpen(false);
-      queryClient.invalidateQueries({ queryKey: ['resource', id] });
+      queryClient.invalidateQueries({ queryKey: ['resource'] });
       queryClient.invalidateQueries({ queryKey: ['dashboard'] });
     },
     onError: (error) => {
+      if (error.status && error.status < 500) idempotencyRequest.current = null;
       setMessage(error.status === 409 ? 'This slot is already booked. Please choose another time.' : error.message);
-      queryClient.invalidateQueries({ queryKey: ['resource', id] });
+      queryClient.invalidateQueries({ queryKey: ['resource'] });
     },
   });
 
@@ -82,7 +103,13 @@ export default function ResourceDetail() {
 
   function openBooking(slot) {
     setSelectedSlot(slot);
-    setSelectedEndTime(slot.end);
+    const duration = Number(searchParams.get('duration'));
+    if (duration && duration >= 30) {
+      const start = new Date(slot.start).getTime();
+      setSelectedEndTime(new Date(start + duration * 60000).toISOString());
+    } else {
+      setSelectedEndTime(slot.end);
+    }
     setMessage('');
     setBookingOpen(true);
   }
@@ -90,13 +117,33 @@ export default function ResourceDetail() {
   function submitBooking(event) {
     event.preventDefault();
     if (!selectedSlot) return;
-    bookingMutation.mutate({
+    if (!Number.isInteger(attendees) || attendees < 1) {
+      setMessage('Attendee count must be at least 1.');
+      return;
+    }
+    if (attendees > resource.data?.capacity) {
+      setMessage(`Attendee count is too high. Room capacity is ${resource.data.capacity}.`);
+      return;
+    }
+    if (!endTimeOptions.some((option) => option.value === selectedEndTime)) {
+      setMessage('Please choose an end time that is still available.');
+      return;
+    }
+    const body = {
       resourceId: id,
       startTime: selectedSlot.start,
       endTime: selectedEndTime,
       attendees,
       bookingType,
       ...(bookingType === 'TEAM' ? { teamId } : {}),
+    };
+    const signature = JSON.stringify(body);
+    if (idempotencyRequest.current?.signature !== signature) {
+      idempotencyRequest.current = { signature, key: crypto.randomUUID() };
+    }
+    bookingMutation.mutate({
+      body,
+      idempotencyKey: idempotencyRequest.current.key,
     });
   }
 
@@ -108,15 +155,22 @@ export default function ResourceDetail() {
         <article className="detail-card">
           <img
             className="detail-image"
-            src={fallback}
+            src={!imageFailed && resource.data?.image_path ? resource.data.image_path : fallback}
             alt=""
             width="1200"
             height="700"
             loading="lazy"
+            onError={() => setImageFailed(true)}
           />
           <div className="detail-card-body">
             <p className="eyebrow">Room availability</p>
-            <h2>{resource.data?.name || 'Workspace'}</h2>
+            <h2>{resource.data?.name || (resource.isLoading ? 'Loading resource...' : 'Resource unavailable')}</h2>
+            {resource.data?.name && (
+              <div className="resource-meta">
+                <span>{resource.data.block ? `Block ${resource.data.block}, Floor ${resource.data.floor}, Room ${resource.data.room_number}` : 'Location unavailable'}</span>
+                <span>{resource.data.capacity} people capacity</span>
+              </div>
+            )}
             {resource.isLoading && <p>Loading availability...</p>}
             {resource.isError && <div className="error-banner">{resource.error.message}</div>}
             {resource.data?.available === false && (
@@ -128,8 +182,11 @@ export default function ResourceDetail() {
               <input
                 type="date"
                 value={date}
+                min={getTodayInIndia()}
+                max={maxBookingDate}
                 onChange={(event) => {
                   setSelectedSlot(null);
+                  setMessage('');
                   setDate(event.target.value);
                 }}
               />
@@ -180,20 +237,32 @@ export default function ResourceDetail() {
         <div className="modal-backdrop" role="presentation" onMouseDown={(event) => {
           if (event.target === event.currentTarget) setBookingOpen(false);
         }}>
-          <form className="booking-modal" onSubmit={submitBooking}>
+          <form
+            ref={bookingDialogRef}
+            className="booking-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="booking-dialog-title"
+            tabIndex="-1"
+            onSubmit={submitBooking}
+          >
             <div className="modal-heading">
               <div>
                 <p className="eyebrow">New reservation</p>
-                <h2>Book this room</h2>
+                <h2 id="booking-dialog-title">Book this room</h2>
               </div>
-              <button type="button" className="icon-button" onClick={() => setBookingOpen(false)}>×</button>
+              <button type="button" className="icon-button" aria-label="Close booking dialog" onClick={() => setBookingOpen(false)}>×</button>
             </div>
             <label>
               Booking type
               <select value={bookingType} onChange={(event) => setBookingType(event.target.value)}>
                 <option value="PERSONAL">Personal</option>
-                <option value="GROUP_EVENT">Group Event</option>
-                {(profile?.role === 'FACILITY_ADMIN' || bookingType === 'TEAM') && <option value="TEAM">Team</option>}
+                {(profile?.role === 'FACILITY_ADMIN' || bookableTeams.length > 0) && (
+                  <option value="GROUP_EVENT">Group Event</option>
+                )}
+                {(profile?.role === 'FACILITY_ADMIN' || bookableTeams.length > 0) && (
+                  <option value="TEAM">Team</option>
+                )}
               </select>
             </label>
             {bookingType === 'TEAM' && (
@@ -201,13 +270,20 @@ export default function ResourceDetail() {
                 Team
                 <select value={teamId} onChange={(event) => setTeamId(event.target.value)} required>
                   <option value="">Select a team</option>
-                  {(teams.data || []).map((team) => <option value={team.id} key={team.id}>{team.name}</option>)}
+                  {bookableTeams.map((team) => <option value={team.id} key={team.id}>{team.name}</option>)}
                 </select>
               </label>
             )}
             <label>
               Attendees
-              <input type="number" min="1" value={attendees} onChange={(event) => setAttendees(Number(event.target.value))} />
+              <input
+                type="number"
+                min="1"
+                max={resource.data?.capacity}
+                value={attendees}
+                onChange={(event) => setAttendees(Number(event.target.value))}
+              />
+              {resource.data?.capacity && <span className="helper-text">Capacity: {resource.data.capacity} people</span>}
             </label>
             <label>
               End time

@@ -1,7 +1,11 @@
 import { pool } from '../../../db/pool.js';
 import { ApiError } from '../../utils/apiError.js';
+import {
+  WORKING_HOURS_END_MINUTES,
+  WORKING_HOURS_START_MINUTES,
+} from '../../config/workingHours.js';
 
-function validateSlotTime(startTime, endTime) {
+export function validateSlotTime(startTime, endTime) {
   const start = new Date(startTime);
   const end = new Date(endTime);
 
@@ -37,13 +41,26 @@ function validateSlotTime(startTime, endTime) {
     }
   }
 
-  const utcToIstMinutes = (time) =>
-    (time.getUTCHours() * 60 + time.getUTCMinutes() + 330) % (24 * 60);
+  const istTime = (time) => {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Kolkata',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    }).formatToParts(time);
+    const hour = Number(parts.find((part) => part.type === 'hour')?.value);
+    const minute = Number(parts.find((part) => part.type === 'minute')?.value);
+    return hour * 60 + minute;
+  };
 
-  const istStart = utcToIstMinutes(start);
-  const istEnd = utcToIstMinutes(end);
+  const istStart = istTime(start);
+  const istEnd = istTime(end);
 
-  if (istStart < 540 || istStart >= 1080 || istEnd > 1080) {
+  if (
+    istStart < WORKING_HOURS_START_MINUTES ||
+    istStart >= WORKING_HOURS_END_MINUTES ||
+    istEnd > WORKING_HOURS_END_MINUTES
+  ) {
     throw new ApiError(400, 'Booking must be within 9:00 AM to 6:00 PM IST');
   }
 }
@@ -56,45 +73,62 @@ async function validateTeamBooking(client, user, bookingType, teamId) {
     return;
   }
 
-  if (bookingType === 'GROUP_EVENT' && teamId) {
-    throw new ApiError(400, 'Group Event bookings cannot have a team');
+  if (bookingType === 'GROUP_EVENT') {
+    if (teamId) {
+      throw new ApiError(400, 'Group Event bookings cannot have a team');
+    }
+    if (user.role !== 'FACILITY_ADMIN') {
+      const { rows } = await client.query(
+        `SELECT id FROM teams
+         WHERE lead_user_id = $1
+           AND deleted_at IS NULL
+           AND EXISTS (
+             SELECT 1 FROM team_memberships tm
+             WHERE tm.team_id = teams.id
+               AND tm.user_id = $1
+               AND tm.removed_at IS NULL
+           )
+         LIMIT 1`,
+        [user.id]
+      );
+      if (!rows[0]) {
+        throw new ApiError(403, 'Only team leads or admins can create a Group Event');
+      }
+    }
+    return;
   }
 
-  if (user.role !== 'FACILITY_ADMIN') {
+  if (bookingType === 'TEAM') {
     if (!teamId) {
-      throw new ApiError(403, 'Only team leads or admins can create this booking');
+      throw new ApiError(400, 'Team booking requires a team');
     }
 
-    const { rows } = await client.query(
-      `SELECT t.id
-       FROM teams t
-       JOIN team_memberships tm
-         ON tm.team_id = t.id
-        AND tm.user_id = $2
-        AND tm.removed_at IS NULL
-       WHERE t.id = $1
-         AND t.deleted_at IS NULL
-         AND t.lead_user_id = $2`,
-      [teamId, user.id]
-    );
-
-    if (!rows[0]) {
-      throw new ApiError(403, 'Only the team lead or admin can create this booking');
-    }
-  }
-
-  if (bookingType === 'TEAM' && !teamId) {
-    throw new ApiError(400, 'Team booking requires a team');
-  }
-
-  if (teamId) {
-    const { rows } = await client.query(
-      'SELECT id FROM teams WHERE id = $1 AND deleted_at IS NULL',
+    const teamResult = await client.query(
+      'SELECT id, lead_user_id FROM teams WHERE id = $1 AND deleted_at IS NULL FOR SHARE',
       [teamId]
     );
-
-    if (!rows[0]) {
+    const team = teamResult.rows[0];
+    if (!team) {
       throw new ApiError(404, 'Team not found');
+    }
+
+    if (user.role !== 'FACILITY_ADMIN') {
+      if (team.lead_user_id !== user.id) {
+        throw new ApiError(403, 'Only the team lead or admin can create this booking');
+      }
+
+      const membershipResult = await client.query(
+        `SELECT id
+         FROM team_memberships
+         WHERE team_id = $1
+           AND user_id = $2
+           AND removed_at IS NULL
+         LIMIT 1`,
+        [teamId, user.id]
+      );
+      if (!membershipResult.rows[0]) {
+        throw new ApiError(403, 'Only active team leads can create this booking');
+      }
     }
   }
 }
@@ -126,60 +160,36 @@ export async function insertBooking(user, input) {
 
     await validateTeamBooking(client, user, input.bookingType, input.teamId);
 
-    if (input.idempotencyKey) {
-      const existing = await client.query(
+    let booking;
+    const insertResult = await client.query(
+      `INSERT INTO bookings
+        (resource_id, created_by, booking_type, team_id, start_time, end_time, attendees, idempotency_key)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+       ON CONFLICT (created_by, idempotency_key)
+         WHERE idempotency_key IS NOT NULL
+       DO NOTHING
+       RETURNING *`,
+      [
+        resource.id,
+        user.id,
+        input.bookingType,
+        input.teamId ?? null,
+        input.startTime,
+        input.endTime,
+        input.attendees,
+        input.idempotencyKey ?? null,
+      ]
+    );
+    booking = insertResult.rows[0];
+
+    if (!booking && input.idempotencyKey) {
+      const existingResult = await client.query(
         `SELECT *
          FROM bookings
-         WHERE created_by = $1
-           AND idempotency_key = $2
-         LIMIT 1`,
+         WHERE created_by = $1 AND idempotency_key = $2`,
         [user.id, input.idempotencyKey]
       );
-
-      if (existing.rows[0]) {
-        await client.query('COMMIT');
-        return existing.rows[0];
-      }
-    }
-
-    let booking;
-
-    try {
-      const result = await client.query(
-        `INSERT INTO bookings
-          (resource_id, created_by, booking_type, team_id, start_time, end_time, attendees, idempotency_key)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-         RETURNING *`,
-        [
-          resource.id,
-          user.id,
-          input.bookingType,
-          input.teamId ?? null,
-          input.startTime,
-          input.endTime,
-          input.attendees,
-          input.idempotencyKey ?? null,
-        ]
-      );
-      booking = result.rows[0];
-    } catch (err) {
-      if (err.code === '23505' && input.idempotencyKey) {
-        const existing = await client.query(
-          `SELECT *
-           FROM bookings
-           WHERE created_by = $1
-             AND idempotency_key = $2
-           LIMIT 1`,
-          [user.id, input.idempotencyKey]
-        );
-
-        if (existing.rows[0]) {
-          await client.query('COMMIT');
-          return existing.rows[0];
-        }
-      }
-
-      throw err;
+      booking = existingResult.rows[0];
     }
 
     await client.query('COMMIT');
@@ -201,18 +211,39 @@ export async function insertBooking(user, input) {
   }
 }
 
-export async function cancelBooking(user, bookingId, cancelReason = 'USER_CANCELLED') {
+export function canCancelBooking(user, booking) {
+  if (user.role === 'FACILITY_ADMIN') return true;
+  if (booking.booking_type === 'TEAM') return booking.lead_user_id === user.id;
+  return booking.created_by === user.id;
+}
+
+export async function cancelBooking(user, bookingId, cancelReason) {
   const client = await pool.connect();
 
   try {
     await client.query('BEGIN');
 
+    const bookingIdentityResult = await client.query(
+      'SELECT booking_type, team_id FROM bookings WHERE id = $1',
+      [bookingId]
+    );
+    const bookingIdentity = bookingIdentityResult.rows[0];
+
+    if (!bookingIdentity) {
+      throw new ApiError(404, 'Booking not found');
+    }
+
+    let leadUserId;
+    if (bookingIdentity.booking_type === 'TEAM') {
+      const teamResult = await client.query(
+        'SELECT lead_user_id FROM teams WHERE id = $1 FOR SHARE',
+        [bookingIdentity.team_id]
+      );
+      leadUserId = teamResult.rows[0]?.lead_user_id;
+    }
+
     const bookingResult = await client.query(
-      `SELECT b.*, t.lead_user_id
-       FROM bookings b
-       LEFT JOIN teams t ON t.id = b.team_id
-       WHERE b.id = $1
-       FOR UPDATE OF b`,
+      'SELECT * FROM bookings WHERE id = $1 FOR UPDATE',
       [bookingId]
     );
     const booking = bookingResult.rows[0];
@@ -221,18 +252,15 @@ export async function cancelBooking(user, bookingId, cancelReason = 'USER_CANCEL
       throw new ApiError(404, 'Booking not found');
     }
 
+    booking.lead_user_id = leadUserId;
+
+    if (!canCancelBooking(user, booking)) {
+      throw new ApiError(403, 'Forbidden');
+    }
+
     if (booking.status === 'CANCELLED') {
       await client.query('COMMIT');
       return booking;
-    }
-
-    const canCancel =
-      booking.created_by === user.id ||
-      user.role === 'FACILITY_ADMIN' ||
-      (booking.team_id && booking.lead_user_id === user.id);
-
-    if (!canCancel) {
-      throw new ApiError(403, 'Forbidden');
     }
 
     if (new Date(booking.start_time) <= new Date()) {
@@ -248,7 +276,11 @@ export async function cancelBooking(user, bookingId, cancelReason = 'USER_CANCEL
        WHERE id = $1
          AND status = 'CONFIRMED'
        RETURNING *`,
-      [bookingId, cancelReason, user.id]
+      [
+        bookingId,
+        cancelReason || (user.role === 'FACILITY_ADMIN' ? 'ADMIN_CANCELLED' : 'USER_CANCELLED'),
+        user.id,
+      ]
     );
 
     await client.query('COMMIT');
@@ -269,11 +301,20 @@ export async function getDashboard(user) {
               r.block,
               r.floor,
               r.room_number,
-              t.name AS team_name
+              t.lead_user_id,
+              CASE
+                WHEN b.cancel_reason = 'USER_CANCELLED'
+                  AND cancelling_user.role = 'FACILITY_ADMIN'
+                THEN 'ADMIN_CANCELLED'
+                ELSE b.cancel_reason
+              END AS effective_cancel_reason,
+              CASE WHEN t.deleted_at IS NOT NULL THEN 'Team (deleted)' ELSE t.name END AS team_name
        FROM bookings b
        JOIN resources r ON r.id = b.resource_id
        LEFT JOIN teams t ON t.id = b.team_id
+       LEFT JOIN users cancelling_user ON cancelling_user.id = b.cancelled_by
        WHERE b.created_by = $1
+         AND NOT (b.booking_type = 'TEAM' AND t.lead_user_id = $1)
        ORDER BY b.start_time DESC`,
       [user.id]
     ),
@@ -283,7 +324,15 @@ export async function getDashboard(user) {
               r.block,
               r.floor,
               r.room_number,
-              t.name AS team_name
+              r.capacity AS room_capacity,
+              t.lead_user_id,
+              CASE
+                WHEN b.cancel_reason = 'USER_CANCELLED'
+                  AND cancelling_user.role = 'FACILITY_ADMIN'
+                THEN 'ADMIN_CANCELLED'
+                ELSE b.cancel_reason
+              END AS effective_cancel_reason,
+              CASE WHEN t.deleted_at IS NOT NULL THEN 'Team (deleted)' ELSE t.name END AS team_name
        FROM bookings b
        JOIN team_memberships tm
          ON tm.team_id = b.team_id
@@ -292,6 +341,7 @@ export async function getDashboard(user) {
         AND (tm.removed_at IS NULL OR b.start_time < tm.removed_at)
        JOIN resources r ON r.id = b.resource_id
        JOIN teams t ON t.id = b.team_id
+       LEFT JOIN users cancelling_user ON cancelling_user.id = b.cancelled_by
        WHERE b.booking_type = 'TEAM'
        ORDER BY b.start_time DESC`,
       [user.id]

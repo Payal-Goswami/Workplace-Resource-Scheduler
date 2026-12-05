@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useAuth } from '../auth/AuthProvider';
 import { supabase } from '../lib/supabase';
 import { api } from '../lib/api';
+import { formatCancelReason } from '../lib/formatters';
 
 const iconMap = {
   overview: '▦',
@@ -37,13 +38,21 @@ export default function AppShell({ title, eyebrow, actions, children }) {
   }
 
   const myBookings = updates.data?.myBookings || [];
+  const teamBookings = updates.data?.teamBookings || [];
   const recentUpdates = [
     ...myBookings
       .filter((booking) => booking.status === 'CANCELLED')
       .slice(0, 3)
       .map((booking) => ({
         title: 'Booking cancelled',
-        detail: `${booking.resource_name} · ${booking.cancel_reason?.replaceAll('_', ' ').toLowerCase() || 'Cancelled'}`,
+        detail: `${booking.resource_name} · ${formatCancelReason(booking.effective_cancel_reason || booking.cancel_reason)}`,
+      })),
+    ...teamBookings
+      .filter((booking) => booking.status === 'CANCELLED')
+      .slice(0, 3)
+      .map((booking) => ({
+        title: 'Team booking cancelled',
+        detail: `${booking.resource_name} · ${formatCancelReason(booking.effective_cancel_reason || booking.cancel_reason)}`,
       })),
     ...myBookings
       .filter((booking) => booking.status === 'CONFIRMED' && new Date(booking.start_time) > new Date())
@@ -71,8 +80,8 @@ export default function AppShell({ title, eyebrow, actions, children }) {
       <aside className="sidebar">
         <div className="sidebar-heading">
           <button className="brand" onClick={() => navigate('/dashboard')}>
-            <span className="brand-mark">R</span>
-            <span>Bindass Booking</span>
+            <span className="brand-mark">W</span>
+            <span>Workplace Room Booking System</span>
           </button>
           <button
             className="sidebar-close"

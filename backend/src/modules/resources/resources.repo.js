@@ -3,8 +3,10 @@ import { istToUtc } from '../../utils/time.js';
 import { generateDaySlots, overlaps } from './slots.js';
 
 export async function listResources({ q, type, limit = 12, offset = 0 }) {
-  const safeLimit = Math.min(Number(limit) || 12, 50);
-  const safeOffset = Math.max(Number(offset) || 0, 0);
+  const parsedLimit = Number(limit);
+  const parsedOffset = Number(offset);
+  const safeLimit = Math.min(Math.max(Number.isInteger(parsedLimit) ? parsedLimit : 12, 1), 50);
+  const safeOffset = Math.max(Number.isInteger(parsedOffset) ? parsedOffset : 0, 0);
   const normalizedType = type ? type.toUpperCase() : null;
 
   const { rows } = await pool.query(
@@ -17,10 +19,17 @@ export async function listResources({ q, type, limit = 12, offset = 0 }) {
       ORDER BY name
       LIMIT $3 OFFSET $4
     `,
-    [q || null, normalizedType, safeLimit, safeOffset]
+    [q || null, normalizedType, safeLimit + 1, safeOffset]
   );
 
-  return rows;
+  const items = rows.slice(0, safeLimit);
+  return {
+    items,
+    count: items.length,
+    hasMore: rows.length > safeLimit,
+    limit: safeLimit,
+    offset: safeOffset,
+  };
 }
 
 export async function getResourceById(resourceId) {
@@ -40,7 +49,19 @@ export async function getResourceAvailability(resourceId, dateStr, currentUserId
   }
 
   if (!resource.is_active) {
-    return { available: false, date: dateStr, slots: [], resourceId: resource.id, name: resource.name };
+    return {
+      available: false,
+      date: dateStr,
+      slots: [],
+      resourceId: resource.id,
+      name: resource.name,
+      type: resource.type,
+      capacity: resource.capacity,
+      image_path: resource.image_path,
+      block: resource.block,
+      floor: resource.floor,
+      room_number: resource.room_number,
+    };
   }
 
   const startOfDayUtc = istToUtc(dateStr, '00:00');
@@ -66,7 +87,7 @@ export async function getResourceAvailability(resourceId, dateStr, currentUserId
     const booking = bookings.find((entry) => overlaps(entry.start_time, entry.end_time, slot.start, slot.end));
 
     let status = 'FREE';
-    if (slotEndUtc <= now) {
+    if (slotStartUtc <= now) {
       status = 'PAST';
     } else if (booking) {
       status = booking.created_by === currentUserId ? 'OWN' : 'BOOKED';
@@ -84,6 +105,13 @@ export async function getResourceAvailability(resourceId, dateStr, currentUserId
     available: true,
     date: dateStr,
     resourceId: resource.id,
+    name: resource.name,
+    type: resource.type,
+    capacity: resource.capacity,
+    image_path: resource.image_path,
+    block: resource.block,
+    floor: resource.floor,
+    room_number: resource.room_number,
     slots,
   };
 }

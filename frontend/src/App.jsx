@@ -1,5 +1,6 @@
 import { Navigate, Route, Routes } from 'react-router-dom';
 import RequireAuth from './auth/RequireAuth';
+import RequireAdmin from './auth/RequireAdmin';
 import Login from './pages/Login';
 import Dashboard from './pages/Dashboard';
 import Resources from './pages/Resources';
@@ -19,7 +20,7 @@ export default function App() {
         <Route path="/resources/:id" element={<ResourceDetail />} />
         <Route path="/bookings" element={<Bookings />} />
         <Route path="/teams" element={<Teams />} />
-        <Route path="/admin" element={<Admin />} />
+        <Route path="/admin" element={<RequireAdmin><Admin /></RequireAdmin>} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
