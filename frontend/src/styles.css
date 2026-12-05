@@ -128,7 +128,7 @@ button { cursor: pointer; }
 .detail-card-body { padding: 18px; }
 .detail-card-body h2 { margin: 4px 0 18px; font-size: 19px; }
 .date-field { display: grid; gap: 7px; color: var(--muted); font-size: 11px; font-weight: 700; }
-.date-field input { height: 40px; border: 1px solid var(--border); border-radius: 7px; padding: 8px; color: #3d4d45; }
+.date-field input, .date-field select { width: 100%; height: 40px; border: 1px solid var(--border); border-radius: 7px; padding: 8px; color: #3d4d45; background: white; }
 .availability-card { padding: 18px; }
 .availability-heading { display: flex; justify-content: space-between; align-items: flex-start; }
 .availability-heading h2 { margin: 3px 0 14px; font-size: 16px; }

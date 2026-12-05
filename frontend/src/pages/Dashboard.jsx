@@ -52,7 +52,7 @@ export default function Dashboard() {
       <section className="welcome-strip">
         <div>
           <p>Workspace update</p>
-          <h2>Rooms are ready for today’s plans.</h2>
+          {/* <h2>Rooms are ready.</h2> */}
         </div>
         <div className="metric-row">
           <div><strong>{upcomingBookings.length}</strong><span>Upcoming bookings</span></div>

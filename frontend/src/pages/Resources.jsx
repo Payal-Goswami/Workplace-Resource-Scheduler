@@ -5,6 +5,11 @@ import ResourceCard from '../components/ResourceCard';
 import { api } from '../lib/api';
 import { getIndiaDate, getTodayInIndia } from '../lib/formatters';
 
+const availabilityTimeOptions = Array.from({ length: 19 }, (_, index) => {
+  const minutes = 9 * 60 + index * 30;
+  return `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
+});
+
 export default function Resources() {
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
@@ -126,23 +131,29 @@ export default function Resources() {
         </label>
         <label className="date-field">
           <span>Start time (IST)</span>
-          <input
-            type="time"
-            step="1800"
+          <select
             value={availabilityStart}
             onChange={(event) => setAvailabilityStart(event.target.value)}
             required
-          />
+          >
+            <option value="" disabled>Select start time</option>
+            {availabilityTimeOptions.slice(0, -1).map((time) => (
+              <option value={time} key={time}>{time}</option>
+            ))}
+          </select>
         </label>
         <label className="date-field">
           <span>End time (IST)</span>
-          <input
-            type="time"
-            step="1800"
+          <select
             value={availabilityEnd}
             onChange={(event) => setAvailabilityEnd(event.target.value)}
             required
-          />
+          >
+            <option value="" disabled>Select end time</option>
+            {availabilityTimeOptions.slice(1).map((time) => (
+              <option value={time} key={time}>{time}</option>
+            ))}
+          </select>
         </label>
         <button className="primary-button" type="submit">Find available rooms</button>
         {availabilityFilter && (
