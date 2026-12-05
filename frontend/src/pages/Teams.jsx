@@ -569,7 +569,7 @@ export default function Teams() {
             {teamToDelete.preview.futureBookings.map((booking) => (
               <div className="delete-preview-row" key={booking.id}>
                 <strong>{booking.room_name}</strong>
-                <span>{new Date(booking.start_time).toLocaleString([], { timeZone: 'Asia/Kolkata' })} · {booking.attendees} attendees</span>
+                <span>{formatIndiaDateTime(booking.start_time)} · {booking.attendees} attendees</span>
               </div>
             ))}
             <div className="modal-actions">

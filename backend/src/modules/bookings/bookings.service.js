@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { pool } from '../../../db/pool.js';
 import { ApiError } from '../../utils/apiError.js';
 import {
@@ -133,9 +134,32 @@ async function validateTeamBooking(client, user, bookingType, teamId) {
   }
 }
 
-export async function validateBookingRules(user, input) {
-  validateSlotTime(input.startTime, input.endTime);
-  await validateTeamBooking(pool, user, input.bookingType, input.teamId);
+function getBookingRequestHash(input) {
+  const normalizedRequest = {
+    resourceId: input.resourceId ?? input.resource_id,
+    startTime: new Date(input.startTime ?? input.start_time).toISOString(),
+    endTime: new Date(input.endTime ?? input.end_time).toISOString(),
+    attendees: input.attendees,
+    bookingType: input.bookingType ?? input.booking_type,
+    teamId: input.teamId ?? input.team_id ?? null,
+  };
+  return createHash('sha256').update(JSON.stringify(normalizedRequest)).digest('hex');
+}
+
+async function replayIdempotentBooking(client, booking, requestHash) {
+  const storedHash = booking.idempotency_request_hash || getBookingRequestHash(booking);
+  if (storedHash !== requestHash) {
+    throw new ApiError(422, 'Idempotency key was already used with a different request');
+  }
+
+  if (!booking.idempotency_request_hash) {
+    await client.query(
+      'UPDATE bookings SET idempotency_request_hash = $1 WHERE id = $2',
+      [storedHash, booking.id]
+    );
+  }
+
+  return booking;
 }
 
 export async function insertBooking(user, input) {
@@ -143,6 +167,36 @@ export async function insertBooking(user, input) {
 
   try {
     await client.query('BEGIN');
+
+    const activeUserResult = await client.query(
+      'SELECT id FROM users WHERE id = $1 AND is_active = true FOR SHARE',
+      [user.id]
+    );
+    if (!activeUserResult.rows[0]) {
+      throw new ApiError(403, 'Account inactive');
+    }
+
+    const requestHash = input.idempotencyKey ? getBookingRequestHash(input) : null;
+    if (input.idempotencyKey) {
+      const existingResult = await client.query(
+        `SELECT *
+         FROM bookings
+         WHERE created_by = $1 AND idempotency_key = $2
+         FOR UPDATE`,
+        [user.id, input.idempotencyKey]
+      );
+      if (existingResult.rows[0]) {
+        const replay = await replayIdempotentBooking(
+          client,
+          existingResult.rows[0],
+          requestHash
+        );
+        await client.query('COMMIT');
+        return replay;
+      }
+    }
+
+    validateSlotTime(input.startTime, input.endTime);
 
     const resourceResult = await client.query(
       'SELECT id, capacity, is_active FROM resources WHERE id = $1 FOR SHARE',
@@ -163,8 +217,9 @@ export async function insertBooking(user, input) {
     let booking;
     const insertResult = await client.query(
       `INSERT INTO bookings
-        (resource_id, created_by, booking_type, team_id, start_time, end_time, attendees, idempotency_key)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        (resource_id, created_by, booking_type, team_id, start_time, end_time, attendees,
+         idempotency_key, idempotency_request_hash)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
        ON CONFLICT (created_by, idempotency_key)
          WHERE idempotency_key IS NOT NULL
        DO NOTHING
@@ -178,6 +233,7 @@ export async function insertBooking(user, input) {
         input.endTime,
         input.attendees,
         input.idempotencyKey ?? null,
+        requestHash,
       ]
     );
     booking = insertResult.rows[0];
@@ -186,10 +242,14 @@ export async function insertBooking(user, input) {
       const existingResult = await client.query(
         `SELECT *
          FROM bookings
-         WHERE created_by = $1 AND idempotency_key = $2`,
+         WHERE created_by = $1 AND idempotency_key = $2
+         FOR UPDATE`,
         [user.id, input.idempotencyKey]
       );
-      booking = existingResult.rows[0];
+      if (!existingResult.rows[0]) {
+        throw new ApiError(409, 'Duplicate booking request');
+      }
+      booking = await replayIdempotentBooking(client, existingResult.rows[0], requestHash);
     }
 
     await client.query('COMMIT');

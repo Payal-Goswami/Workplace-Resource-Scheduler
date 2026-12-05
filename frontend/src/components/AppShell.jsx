@@ -1,17 +1,42 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { useAuth } from '../auth/AuthProvider';
 import { supabase } from '../lib/supabase';
 import { api } from '../lib/api';
-import { formatCancelReason } from '../lib/formatters';
+import { formatCancelReason, formatIndiaDateTime } from '../lib/formatters';
 
 const iconMap = {
-  overview: '▦',
-  resources: '◇',
-  bookings: '▣',
-  teams: '♧',
-  admin: '⚙',
+  overview: (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <rect x="3" y="3" width="8" height="8" rx="1" />
+      <rect x="13" y="3" width="8" height="5" rx="1" />
+      <rect x="13" y="10" width="8" height="11" rx="1" />
+      <rect x="3" y="13" width="8" height="8" rx="1" />
+    </svg>
+  ),
+  resources: (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M3 21h18M5 21V5l7-2 7 2v16M9 8h1m4 0h1m-6 4h1m4 0h1m-5 9v-5h4v5" />
+    </svg>
+  ),
+  bookings: (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <rect x="3" y="5" width="18" height="16" rx="2" />
+      <path d="M7 3v4m10-4v4M3 10h18m-13 4h2m4 0h2m-8 3h2m4 0h2" />
+    </svg>
+  ),
+  teams: (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2m6-10a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm6-7.5a4 4 0 0 1 0 7.8M20 15a4 4 0 0 1 2 3.5V21" />
+    </svg>
+  ),
+  admin: (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Zm0-5v2m0 14v2m9-9h-2M5 12H3m15.36-6.36-1.42 1.42M7.06 16.94l-1.42 1.42m12.72 0-1.42-1.42M7.06 7.06 5.64 5.64" />
+      <circle cx="12" cy="12" r="9" />
+    </svg>
+  ),
 };
 
 export default function AppShell({ title, eyebrow, actions, children }) {
@@ -21,6 +46,35 @@ export default function AppShell({ title, eyebrow, actions, children }) {
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [updatesOpen, setUpdatesOpen] = useState(false);
   const [menuMessage, setMenuMessage] = useState('');
+  const updatesMenuRef = useRef(null);
+  const profileMenuRef = useRef(null);
+
+  useEffect(() => {
+    if (!updatesOpen && !profileMenuOpen) return undefined;
+
+    function dismissOutside(event) {
+      if (updatesOpen && !updatesMenuRef.current?.contains(event.target)) {
+        setUpdatesOpen(false);
+      }
+      if (profileMenuOpen && !profileMenuRef.current?.contains(event.target)) {
+        setProfileMenuOpen(false);
+      }
+    }
+
+    function dismissOnEscape(event) {
+      if (event.key === 'Escape') {
+        setUpdatesOpen(false);
+        setProfileMenuOpen(false);
+      }
+    }
+
+    document.addEventListener('pointerdown', dismissOutside);
+    document.addEventListener('keydown', dismissOnEscape);
+    return () => {
+      document.removeEventListener('pointerdown', dismissOutside);
+      document.removeEventListener('keydown', dismissOnEscape);
+    };
+  }, [updatesOpen, profileMenuOpen]);
 
   const updates = useQuery({
     queryKey: ['dashboard'],
@@ -60,7 +114,7 @@ export default function AppShell({ title, eyebrow, actions, children }) {
       .slice(0, 3)
       .map((booking) => ({
         title: 'Upcoming booking',
-        detail: `${booking.resource_name} · ${new Date(booking.start_time).toLocaleString([], { timeZone: 'Asia/Kolkata' })}`,
+        detail: `${booking.resource_name} · ${formatIndiaDateTime(booking.start_time)}`,
       })),
   ].slice(0, 5);
 
@@ -126,7 +180,7 @@ export default function AppShell({ title, eyebrow, actions, children }) {
           </div>
           <div className="topbar-actions">
             {actions}
-            <div className="topbar-menu-wrap">
+            <div className="topbar-menu-wrap" ref={updatesMenuRef}>
               <button
                 className="icon-button"
                 aria-label="Updates"
@@ -176,7 +230,7 @@ export default function AppShell({ title, eyebrow, actions, children }) {
                 <path d="M8 3v4m8-4v4M4 10h16m-12 4h3m-3 3h7" />
               </svg>
             </button>
-            <div className="topbar-menu-wrap">
+            <div className="topbar-menu-wrap" ref={profileMenuRef}>
               <button
                 className="avatar"
                 aria-label="Account menu"

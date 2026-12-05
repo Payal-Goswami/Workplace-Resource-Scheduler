@@ -1,14 +1,45 @@
 import { pool } from '../../../db/pool.js';
 import { ApiError } from '../../utils/apiError.js';
+import { escapeLikeWildcards } from '../../utils/escapeLikeWildcards.js';
 
-export async function listAdminResources() {
-  const { rows } = await pool.query(
-    `SELECT id, name, type, capacity, description, image_path,
-            block, floor, room_number, is_active, created_at
-     FROM resources
-     ORDER BY block, floor, room_number`
-  );
-  return rows;
+export async function listAdminResources({ q = null, limit = 25, offset = 0 } = {}) {
+  const [resourcesResult, countResult] = await Promise.all([
+    pool.query(
+      `SELECT id, name, type, capacity, description, image_path,
+              block, floor, room_number, is_active, created_at
+       FROM resources
+       WHERE ($1::text IS NULL
+         OR name ILIKE '%' || $1 || '%' ESCAPE '!'
+         OR type::text ILIKE '%' || $1 || '%' ESCAPE '!'
+         OR block ILIKE '%' || $1 || '%' ESCAPE '!'
+         OR floor::text ILIKE '%' || $1 || '%' ESCAPE '!'
+         OR room_number ILIKE '%' || $1 || '%' ESCAPE '!')
+       ORDER BY block, floor, room_number, id
+       LIMIT $2 OFFSET $3`,
+      [q ? escapeLikeWildcards(q) : null, limit, offset]
+    ),
+    pool.query(
+      `SELECT count(*) FILTER (WHERE
+                $1::text IS NULL
+                OR name ILIKE '%' || $1 || '%' ESCAPE '!'
+                OR type::text ILIKE '%' || $1 || '%' ESCAPE '!'
+                OR block ILIKE '%' || $1 || '%' ESCAPE '!'
+                OR floor::text ILIKE '%' || $1 || '%' ESCAPE '!'
+                OR room_number ILIKE '%' || $1 || '%' ESCAPE '!')::integer AS total,
+              count(*) FILTER (WHERE is_active)::integer AS active_count
+       FROM resources`,
+      [q ? escapeLikeWildcards(q) : null]
+    ),
+  ]);
+  const { total, active_count: activeCount } = countResult.rows[0];
+  return {
+    items: resourcesResult.rows,
+    total,
+    hasMore: offset + resourcesResult.rows.length < total,
+    limit,
+    offset,
+    activeCount,
+  };
 }
 
 export async function createResource(actorId, input) {
@@ -391,6 +422,7 @@ export async function updateUserStatus(actorId, userId, isActive) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    let cancelledBookings = 0;
     const userResult = await client.query(
       'SELECT id, name, email, role, is_active FROM users WHERE id = $1 FOR UPDATE',
       [userId]
@@ -416,6 +448,19 @@ export async function updateUserStatus(actorId, userId, isActive) {
             leadResult.rows
           );
         }
+
+        const cancelledResult = await client.query(
+          `UPDATE bookings
+           SET status = 'CANCELLED',
+               cancel_reason = 'USER_DEACTIVATED',
+               cancelled_by = $2,
+               cancelled_at = now()
+           WHERE created_by = $1
+             AND status = 'CONFIRMED'
+             AND start_time > now()`,
+          [userId, actorId]
+        );
+        cancelledBookings = cancelledResult.rowCount;
       }
 
       await client.query(
@@ -429,13 +474,16 @@ export async function updateUserStatus(actorId, userId, isActive) {
           actorId,
           isActive ? 'USER_ACTIVATED' : 'USER_DEACTIVATED',
           userId,
-          JSON.stringify({ email: user.email }),
+          JSON.stringify({
+            email: user.email,
+            ...(isActive ? {} : { cancelledBookings }),
+          }),
         ]
       );
     }
 
     await client.query('COMMIT');
-    return { ...user, is_active: isActive };
+    return { ...user, is_active: isActive, cancelledBookings };
   } catch (err) {
     await client.query('ROLLBACK');
     throw err;

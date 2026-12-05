@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from 'react-router-dom';
 import AppShell from '../components/AppShell';
+import ConfirmDialog from '../components/ConfirmDialog';
 import { api } from '../lib/api';
 import { useAuth } from '../auth/AuthProvider';
 import {
@@ -20,6 +21,7 @@ export default function Bookings() {
   const { profile } = useAuth();
   const [filter, setFilter] = useState('All');
   const [actionError, setActionError] = useState('');
+  const [pendingCancellation, setPendingCancellation] = useState(null);
   const queryClient = useQueryClient();
   const dashboard = useQuery({
     queryKey: ['dashboard'],
@@ -109,10 +111,8 @@ export default function Bookings() {
                 <button
                   className="text-button danger"
                   onClick={() => {
-                    if (window.confirm(`Cancel your booking at ${booking.resource_name}?`)) {
-                      setActionError('');
-                      cancelMutation.mutate(booking.id);
-                    }
+                    setActionError('');
+                    setPendingCancellation(booking);
                   }}
                   disabled={cancelMutation.isPending}
                 >
@@ -213,10 +213,8 @@ export default function Bookings() {
                         className="text-button danger"
                         disabled={cancelMutation.isPending}
                         onClick={() => {
-                          if (window.confirm(`Cancel the team booking at ${booking.resource_name}?`)) {
-                            setActionError('');
-                            cancelMutation.mutate(booking.id);
-                          }
+                          setActionError('');
+                          setPendingCancellation(booking);
                         }}
                       >
                         Cancel
@@ -229,6 +227,20 @@ export default function Bookings() {
           </div>
         )}
       </section>
+      <ConfirmDialog
+        isOpen={Boolean(pendingCancellation)}
+        title="Cancel this booking?"
+        message={pendingCancellation
+          ? `Cancel your booking at ${pendingCancellation.resource_name}? This will release the room for that time.`
+          : ''}
+        confirmLabel="Cancel booking"
+        onCancel={() => setPendingCancellation(null)}
+        onConfirm={() => {
+          if (!pendingCancellation) return;
+          cancelMutation.mutate(pendingCancellation.id);
+          setPendingCancellation(null);
+        }}
+      />
     </AppShell>
   );
 }

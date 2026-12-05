@@ -65,9 +65,13 @@ export function AuthProvider({ children }) {
           setLoading(false);
         }
       });
-    const { data: subscription } = supabase.auth.onAuthStateChange(
-      (_event, nextSession) => loadSession(nextSession)
-    );
+    const { data: subscription } = supabase.auth.onAuthStateChange((event, nextSession) => {
+      if (event === 'TOKEN_REFRESHED' || event === 'INITIAL_SESSION') {
+        setSession(nextSession);
+        return;
+      }
+      loadSession(nextSession);
+    });
 
     return () => {
       active = false;

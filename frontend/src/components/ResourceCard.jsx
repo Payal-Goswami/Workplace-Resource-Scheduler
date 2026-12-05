@@ -29,15 +29,16 @@ export default function ResourceCard({ resource }) {
             <h3>{resource.name}</h3>
             <p>{resource.type.replaceAll('_', ' ').toLowerCase()}</p>
           </div>
-          {resource.is_active === false && <span className="status-pill muted">Disabled</span>}
         </div>
         <div className="resource-meta">
-          <span>♟ {resource.capacity} seats</span>
+          <span>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2m6-10a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm6-7.5a4 4 0 0 1 0 7.8M20 15a4 4 0 0 1 2 3.5V21" />
+            </svg>
+            {resource.capacity} seats
+          </span>
           <span>⌖ Block {resource.block}, Floor {resource.floor}</span>
         </div>
-        <button className="text-button" onClick={() => navigate(`/resources/${resource.id}`)}>
-          View room
-        </button>
       </div>
     </article>
   );

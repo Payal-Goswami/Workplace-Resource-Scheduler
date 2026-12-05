@@ -33,7 +33,8 @@ button { cursor: pointer; }
 .side-nav { display: grid; gap: 5px; }
 .nav-item { height: 42px; display: flex; align-items: center; gap: 11px; padding: 0 12px; border-radius: 7px; color: #d8e4df; text-decoration: none; font-size: 13px; }
 .nav-item:hover, .nav-item.active { background: #dfeae5; color: #27483d; }
-.nav-icon { width: 18px; text-align: center; font-size: 14px; }
+.nav-icon { width: 18px; display: grid; place-items: center; }
+.nav-icon svg, .mobile-nav-item svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 
 .main-area { grid-column: 2; min-width: 0; }
 .topbar { height: 76px; background: white; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; padding: 0 32px; position: sticky; top: 0; z-index: 10; }
@@ -69,6 +70,8 @@ button { cursor: pointer; }
 .primary-button { background: var(--green); color: white; }
 .primary-button:hover { background: var(--green-dark); }
 .primary-button:disabled { opacity: 0.55; cursor: not-allowed; }
+.primary-button.danger-button { background: var(--danger); }
+.primary-button.danger-button:hover { background: #803838; }
 .secondary-button { background: white; color: var(--green); border-color: #bccac3; }
 .full { width: 100%; }
 .text-button { border: 0; background: transparent; color: var(--green); font-weight: 700; font-size: 12px; padding: 6px 0; margin-left:8px }
@@ -103,6 +106,10 @@ button { cursor: pointer; }
 .search-field { width: min(460px, 70%); height: 42px; display: flex; align-items: center; gap: 8px; border: 1px solid var(--border); background: white; border-radius: 8px; padding: 0 12px; }
 .search-field input { width: 100%; border: 0; outline: 0; }
 .toolbar select { min-width: 170px; border: 1px solid var(--border); border-radius: 8px; background: white; padding: 8px 10px; color: #4e5e56; }
+.availability-filter { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; border: 1px solid var(--border); border-radius: 8px; background: white; padding: 12px; margin-bottom: 7px; }
+.availability-filter .date-field { min-width: 145px; flex: 1; }
+.availability-filter input { height: 38px; border: 1px solid var(--border); border-radius: 7px; padding: 7px 9px; color: #3d4d45; }
+.availability-helper { margin: 0 0 14px; }
 .resource-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
 .resource-card { min-width: 0; overflow: hidden; border: 1px solid var(--border); border-radius: 9px; background: white; }
 .card-image-button { width: 100%; height: 150px; display: block; border: 0; padding: 0; background: #e8eeea; }
@@ -112,6 +119,8 @@ button { cursor: pointer; }
 .resource-card-heading h3 { margin: 0 0 3px; font-size: 13px; }
 .resource-card-heading p { margin: 0; color: var(--muted); font-size: 10px; text-transform: capitalize; }
 .resource-meta { display: grid; gap: 5px; margin: 12px 0 6px; color: #66766f; font-size: 10px; }
+.resource-meta span { display: flex; align-items: center; gap: 5px; }
+.resource-meta svg { width: 13px; height: 13px; flex: 0 0 13px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 
 .detail-layout { display: grid; grid-template-columns: minmax(260px, 0.8fr) minmax(420px, 1.2fr); gap: 16px; }
 .detail-card, .availability-card { border: 1px solid var(--border); border-radius: 10px; background: white; overflow: hidden; }
@@ -135,6 +144,7 @@ button { cursor: pointer; }
 
 .modal-backdrop { position: fixed; z-index: 50; inset: 0; background: rgba(31, 45, 39, 0.32); display: grid; place-items: center; padding: 20px; }
 .booking-modal { width: min(440px, 100%); max-height: 90vh; overflow-y: auto; background: white; border-radius: 11px; padding: 20px; box-shadow: 0 20px 60px rgba(24, 45, 36, 0.18); display: grid; gap: 12px; }
+.confirm-dialog { width: min(420px, 100%); }
 .modal-heading { display: flex; align-items: flex-start; justify-content: space-between; }
 .modal-heading h2 { margin: 3px 0 0; font-size: 18px; }
 .booking-modal label { display: grid; gap: 7px; color: #526159; font-size: 11px; font-weight: 700; }
@@ -237,6 +247,9 @@ button { cursor: pointer; }
   .toolbar { display: grid; }
   .search-field { width: 100%; }
   .toolbar select { width: 100%; height: 42px; }
+  .availability-filter { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .availability-filter .date-field { min-width: 0; }
+  .availability-filter button { width: 100%; }
   .detail-image { height: 210px; }
   .slot-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .booking-row { grid-template-columns: 52px minmax(0, 1fr); }

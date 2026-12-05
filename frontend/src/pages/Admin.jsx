@@ -1,6 +1,7 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import AppShell from '../components/AppShell';
+import ConfirmDialog from '../components/ConfirmDialog';
 import { api } from '../lib/api';
 import { useAuth } from '../auth/AuthProvider';
 import {
@@ -31,8 +32,13 @@ function formatAuditDetails(entry) {
       return `Enabled ${resourceName}. Previously cancelled bookings were not restored.`;
     case 'USER_ACTIVATED':
       return `Activated ${details.email ? `the account for ${details.email}` : 'a user account'}.`;
-    case 'USER_DEACTIVATED':
-      return `Deactivated ${details.email ? `the account for ${details.email}` : 'a user account'}.`;
+    case 'USER_DEACTIVATED': {
+      const count = Number(details.cancelledBookings);
+      const account = details.email ? `the account for ${details.email}` : 'a user account';
+      if (!Number.isFinite(count)) return `Deactivated ${account}.`;
+      const bookingLabel = count === 1 ? 'booking' : 'bookings';
+      return `Deactivated ${account} and cancelled ${count} future ${bookingLabel}.`;
+    }
     case 'TEAM_LEAD_CHANGED':
       return 'Changed the team lead.';
     case 'TEAM_DELETED':
@@ -51,10 +57,13 @@ export default function Admin() {
   const [messageIsError, setMessageIsError] = useState(false);
   const [disablePreview, setDisablePreview] = useState(null);
   const [editResource, setEditResource] = useState(null);
+  const [confirmation, setConfirmation] = useState(null);
+  const [resourceOffset, setResourceOffset] = useState(0);
   const [bookingOffset, setBookingOffset] = useState(0);
   const [usersOffset, setUsersOffset] = useState(0);
   const [auditOffset, setAuditOffset] = useState(0);
   const [resourceSearch, setResourceSearch] = useState('');
+  const [debouncedResourceSearch, setDebouncedResourceSearch] = useState('');
   const [form, setForm] = useState({
     name: '',
     type: 'MEETING_ROOM',
@@ -69,13 +78,21 @@ export default function Admin() {
   const editDialogRef = useRef(null);
   const disableDialogRef = useRef(null);
   const queryClient = useQueryClient();
+  useEffect(() => {
+    const timer = setTimeout(
+      () => setDebouncedResourceSearch(resourceSearch.trim()),
+      250
+    );
+    return () => clearTimeout(timer);
+  }, [resourceSearch]);
   useAccessibleDialog(open, createDialogRef, () => setOpen(false));
   useAccessibleDialog(Boolean(editResource), editDialogRef, () => setEditResource(null));
   useAccessibleDialog(Boolean(disablePreview), disableDialogRef, () => setDisablePreview(null));
 
   const resources = useQuery({
-    queryKey: ['adminResources'],
-    queryFn: () => api('/admin/resources'),
+    queryKey: ['adminResources', debouncedResourceSearch, resourceOffset],
+    queryFn: () =>
+      api(`/admin/resources?q=${encodeURIComponent(debouncedResourceSearch)}&limit=25&offset=${resourceOffset}`),
   });
   const bookings = useQuery({
     queryKey: ['adminBookings', bookingOffset],
@@ -167,11 +184,17 @@ export default function Admin() {
   });
 
   const enableMutation = useMutation({
-    mutationFn: (resourceId) => api(`/admin/resources/${resourceId}/enable`, { method: 'POST' }),
-    onSuccess: (resource) => {
+    mutationFn: (resource) => api(`/admin/resources/${resource.id}/enable`, { method: 'POST' }),
+    onSuccess: (resource, previouslyDisabled) => {
       showMessage(`Resource enabled. ${resource.note}`);
-      queryClient.setQueryData(['adminResources'], (current) =>
-        current?.map((item) => item.id === resource.id ? { ...item, is_active: true } : item)
+      queryClient.setQueriesData({ queryKey: ['adminResources'] }, (current) =>
+        current ? {
+          ...current,
+          items: current.items.map((item) =>
+            item.id === resource.id ? { ...item, is_active: true } : item
+          ),
+          activeCount: current.activeCount + (previouslyDisabled.is_active ? 0 : 1),
+        } : current
       );
       queryClient.invalidateQueries({ queryKey: ['adminResources'] });
       queryClient.invalidateQueries({ queryKey: ['resources'] });
@@ -188,7 +211,11 @@ export default function Admin() {
         body: JSON.stringify({ is_active }),
       }),
     onSuccess: (user) => {
-      showMessage(`${user.name} is now ${user.is_active ? 'active' : 'inactive'}.`);
+      const statusMessage = `${user.name} is now ${user.is_active ? 'active' : 'inactive'}.`;
+      const cancellationMessage = user.is_active
+        ? ''
+        : ` ${user.cancelledBookings} future booking${user.cancelledBookings === 1 ? '' : 's'} cancelled.`;
+      showMessage(`${statusMessage}${cancellationMessage}`);
       queryClient.invalidateQueries({ queryKey: ['adminUsers'] });
       queryClient.invalidateQueries({ queryKey: ['adminAuditLogs'] });
     },
@@ -218,18 +245,6 @@ export default function Admin() {
     });
   }
 
-  const visibleResources = (resources.data || []).filter((resource) => {
-    const query = resourceSearch.trim().toLowerCase();
-    if (!query) return true;
-    return [
-      resource.name,
-      resource.type,
-      resource.block,
-      resource.floor,
-      resource.room_number,
-    ].some((value) => String(value ?? '').toLowerCase().includes(query));
-  });
-
   return (
     <AppShell
       eyebrow="Administration"
@@ -251,7 +266,7 @@ export default function Admin() {
       <section className="metrics-grid">
         <article><span>{bookings.data?.summary.total || 0}</span><p>Total bookings</p></article>
         <article><span>{bookings.data?.summary.confirmed || 0}</span><p>Confirmed</p></article>
-        <article><span>{resources.data?.filter((resource) => resource.is_active).length || 0}</span><p>Active rooms</p></article>
+        <article><span>{resources.data?.activeCount || 0}</span><p>Active rooms</p></article>
         <article><span>{bookings.data?.summary.cancelled || 0}</span><p>Cancelled</p></article>
       </section>
 
@@ -264,9 +279,12 @@ export default function Admin() {
             <input
               type="search"
               value={resourceSearch}
-              onChange={(event) => setResourceSearch(event.target.value)}
-              placeholder="Search "
-              aria-label="Search"
+              onChange={(event) => {
+                setResourceSearch(event.target.value);
+                setResourceOffset(0);
+              }}
+              placeholder="Search name, type, block, floor, or room"
+              aria-label="Search resources"
             />
           </label>
         </div>
@@ -274,7 +292,7 @@ export default function Admin() {
           <table className="admin-table">
             <thead><tr><th>Resource</th><th>Location</th><th>Capacity</th><th>Status</th><th></th></tr></thead>
             <tbody>
-              {visibleResources.map((resource) => (
+              {(resources.data?.items || []).map((resource) => (
                 <tr key={resource.id}>
                   <td><strong>{resource.name}</strong><span>{resource.type.replaceAll('_', ' ')}</span></td>
                   <td>Block {resource.block} · Floor {resource.floor} · {resource.room_number}</td>
@@ -313,7 +331,7 @@ export default function Admin() {
                         onClick={() => {
                           showMessage('');
                           enableMutation.reset();
-                          enableMutation.mutate(resource.id);
+                          enableMutation.mutate(resource);
                         }}
                       >
                         {enableMutation.isPending ? 'Enabling...' : 'Enable'}
@@ -323,11 +341,32 @@ export default function Admin() {
                 </tr>
               ))}
               {resources.isLoading && <tr><td colSpan="5">Loading resources…</td></tr>}
-              {!resources.isLoading && !resources.isError && visibleResources.length === 0 && (
+              {!resources.isLoading && !resources.isError && resources.data?.items.length === 0 && (
                 <tr><td colSpan="5">No resources found.</td></tr>
               )}
             </tbody>
           </table>
+        </div>
+        <div className="load-more-row">
+          <button
+            className="secondary-button"
+            disabled={resourceOffset === 0 || resources.isFetching}
+            onClick={() => setResourceOffset((current) => Math.max(0, current - 25))}
+          >
+            Previous
+          </button>
+          <span className="helper-text">
+            {resources.data?.total
+              ? `${resourceOffset + 1}–${Math.min(resourceOffset + 25, resources.data.total)} of ${resources.data.total}`
+              : 'No resources'}
+          </span>
+          <button
+            className="secondary-button"
+            disabled={!resources.data?.hasMore || resources.isFetching}
+            onClick={() => setResourceOffset((current) => current + 25)}
+          >
+            Next
+          </button>
         </div>
       </section>
 
@@ -365,11 +404,7 @@ export default function Admin() {
                       <button
                         className="text-button danger"
                         disabled={cancelBookingMutation.isPending}
-                        onClick={() => {
-                          if (window.confirm(`Cancel ${booking.booker_name}'s booking at ${booking.resource_name}?`)) {
-                            cancelBookingMutation.mutate(booking.id);
-                          }
-                        }}
+                        onClick={() => setConfirmation({ type: 'cancel-booking', booking })}
                       >
                         Cancel
                       </button>
@@ -426,9 +461,7 @@ export default function Admin() {
                       disabled={user.id === profile?.id || userStatusMutation.isPending}
                       onClick={() => {
                         const nextStatus = !user.is_active;
-                        if (window.confirm(`${nextStatus ? 'Activate' : 'Deactivate'} ${user.name}?`)) {
-                          userStatusMutation.mutate({ userId: user.id, is_active: nextStatus });
-                        }
+                        setConfirmation({ type: 'user-status', user, is_active: nextStatus });
                       }}
                     >
                       {user.is_active ? 'Deactivate' : 'Activate'}
@@ -612,9 +645,9 @@ export default function Admin() {
                   {booking.team_name ? ` · ${booking.team_name}` : ''} · {booking.attendees} attendees
                 </span>
                 <span>
-                  {new Date(booking.start_time).toLocaleString([], { timeZone: 'Asia/Kolkata' })}
+                  {formatIndiaDateTime(booking.start_time)}
                   {' – '}
-                  {new Date(booking.end_time).toLocaleString([], { timeZone: 'Asia/Kolkata' })}
+                  {formatIndiaDateTime(booking.end_time)}
                 </span>
               </div>
             ))}
@@ -701,6 +734,37 @@ export default function Admin() {
           </form>
         </div>
       )}
+      <ConfirmDialog
+        isOpen={Boolean(confirmation)}
+        title={confirmation?.type === 'cancel-booking'
+          ? 'Cancel this booking?'
+          : confirmation?.is_active
+            ? 'Activate this account?'
+            : 'Deactivate this account?'}
+        message={confirmation?.type === 'cancel-booking'
+          ? `Cancel ${confirmation.booking.booker_name}'s booking at ${confirmation.booking.resource_name}?`
+          : confirmation?.is_active
+            ? `Activate ${confirmation.user.name}'s account?`
+            : `Deactivate ${confirmation?.user?.name || 'this user'}? Their future confirmed bookings will also be cancelled.`}
+        confirmLabel={confirmation?.type === 'cancel-booking'
+          ? 'Cancel booking'
+          : confirmation?.is_active ? 'Activate' : 'Deactivate'}
+        destructive={confirmation?.type === 'cancel-booking' || confirmation?.is_active === false}
+        onCancel={() => setConfirmation(null)}
+        onConfirm={() => {
+          if (!confirmation) return;
+          const action = confirmation;
+          setConfirmation(null);
+          if (action.type === 'cancel-booking') {
+            cancelBookingMutation.mutate(action.booking.id);
+          } else {
+            userStatusMutation.mutate({
+              userId: action.user.id,
+              is_active: action.is_active,
+            });
+          }
+        }}
+      />
     </AppShell>
   );
 }

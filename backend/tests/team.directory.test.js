@@ -37,4 +37,14 @@ describe('team directory search permissions', () => {
     await expect(searchUsers({ id: 'admin', role: 'FACILITY_ADMIN' }, 'r'))
       .rejects.toMatchObject({ status: 400 });
   });
+
+  it('escapes LIKE wildcard characters in directory searches', async () => {
+    pool.query.mockResolvedValueOnce({ rows: [{ id: 'member', name: 'Ravi' }] });
+
+    await searchUsers({ id: 'admin', role: 'FACILITY_ADMIN' }, '%_!');
+
+    const [query, values] = pool.query.mock.calls[0];
+    expect(query).toContain("ESCAPE '!'");
+    expect(values).toEqual(['!%!_!!']);
+  });
 });

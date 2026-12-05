@@ -58,13 +58,13 @@ async function createTestUser(name, role = 'EMPLOYEE') {
   return { id: authUser.id, token: login.data.session.access_token };
 }
 
-async function createResource() {
+async function createResource(name) {
   const unique = randomUUID().replaceAll('-', '').slice(0, 20);
   const result = await pool.query(
     `INSERT INTO resources (name, type, capacity, block, floor, room_number)
      VALUES ($1, 'MEETING_ROOM', 50, $2, 1, $3)
      RETURNING id`,
-    [`Integration room ${unique}`, `IT-${unique}`, `R-${unique}`]
+    [name || `Integration room ${unique}`, `IT-${unique}`, `R-${unique}`]
   );
   const id = result.rows[0].id;
   fixtureResourceIds.push(id);
@@ -109,6 +109,36 @@ function nextSlot(slotOffset = 0) {
   return {
     startTime: start.toISOString(),
     endTime: new Date(start.getTime() + 30 * 60 * 1000).toISOString(),
+  };
+}
+
+function getAvailabilityFilter(slot) {
+  const dateParts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date(slot.startTime));
+  const startParts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Kolkata',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(new Date(slot.startTime));
+  const endParts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Kolkata',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(new Date(slot.endTime));
+  const date = Object.fromEntries(dateParts.map(({ type, value }) => [type, value]));
+  const start = Object.fromEntries(startParts.map(({ type, value }) => [type, value]));
+  const end = Object.fromEntries(endParts.map(({ type, value }) => [type, value]));
+
+  return {
+    date: `${date.year}-${date.month}-${date.day}`,
+    startTime: `${start.hour}:${start.minute}`,
+    endTime: `${end.hour}:${end.minute}`,
   };
 }
 
@@ -184,6 +214,7 @@ describe('booking API integration', () => {
     users.lead = await createTestUser('lead');
     users.member = await createTestUser('member');
     users.other = await createTestUser('other');
+    users.deactivateTarget = await createTestUser('deactivate-target');
     for (let index = 1; index <= 6; index += 1) {
       users[`racer${index}`] = await createTestUser(`racer-${index}`);
     }
@@ -357,6 +388,158 @@ describe('booking API integration', () => {
     expect(secondPage.body.offset).toBe(2);
     expect(secondPage.body.items.map((user) => user.id))
       .not.toEqual(firstPage.body.items.map((user) => user.id));
+  }, 60_000);
+
+  it('paginates and searches the admin resource inventory', async () => {
+    const resourceId = await createResource();
+    const resource = await pool.query('SELECT name FROM resources WHERE id = $1', [resourceId]);
+    const response = await request(app)
+      .get(`/admin/resources?q=${encodeURIComponent(resource.rows[0].name)}&limit=1&offset=0`)
+      .set('Authorization', `Bearer ${users.admin.token}`);
+
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({
+      total: 1,
+      limit: 1,
+      offset: 0,
+      hasMore: false,
+    });
+    expect(response.body.items).toHaveLength(1);
+    expect(response.body.items[0].id).toBe(resourceId);
+  }, 60_000);
+
+  it('filters the resource list to rooms free for the selected date and time', async () => {
+    const searchTerm = `Availability-filter-${randomUUID()}`;
+    const bookedResourceId = await createResource(`${searchTerm} booked`);
+    const freeResourceId = await createResource(`${searchTerm} free`);
+    const slot = nextSlot();
+    const created = await bookingRequest(users.other, bookedResourceId, slot);
+    expect(created.status).toBe(201);
+
+    const params = new URLSearchParams({
+      q: searchTerm,
+      ...getAvailabilityFilter(slot),
+    });
+    const response = await request(app).get(`/resources?${params.toString()}`);
+
+    expect(response.status).toBe(200);
+    expect(response.body.items.map((resource) => resource.id)).toEqual([freeResourceId]);
+  }, 60_000);
+
+  it("cancels a deactivated user's future bookings and records the reason", async () => {
+    const resourceId = await createResource();
+    const created = await bookingRequest(users.deactivateTarget, resourceId, nextSlot());
+    expect(created.status).toBe(201);
+
+    const response = await request(app)
+      .patch(`/admin/users/${users.deactivateTarget.id}`)
+      .set('Authorization', `Bearer ${users.admin.token}`)
+      .send({ is_active: false });
+
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({
+      is_active: false,
+      cancelledBookings: 1,
+    });
+
+    const booking = await pool.query(
+      'SELECT status, cancel_reason, cancelled_by FROM bookings WHERE id = $1',
+      [created.body.id]
+    );
+    expect(booking.rows[0]).toMatchObject({
+      status: 'CANCELLED',
+      cancel_reason: 'USER_DEACTIVATED',
+      cancelled_by: users.admin.id,
+    });
+
+    const audit = await pool.query(
+      `SELECT details FROM audit_logs
+       WHERE entity = 'user' AND entity_id = $1 AND action = 'USER_DEACTIVATED'`,
+      [users.deactivateTarget.id]
+    );
+    expect(audit.rows[0].details).toMatchObject({
+      cancelledBookings: 1,
+    });
+  }, 60_000);
+
+  it('rejects invalid UUID route parameters and impossible availability dates', async () => {
+    const invalidId = 'not-a-uuid';
+    const requests = [
+      ['get', `/resources/${invalidId}/availability?date=2026-12-10`, users.other],
+      ['patch', `/bookings/${invalidId}/cancel`, users.other],
+      ['patch', `/bookings/${invalidId}/attendees`, users.other, { attendees: 3 }],
+      ['get', `/teams/${invalidId}/members`, users.other],
+      ['post', `/teams/${invalidId}/members`, users.other, { userId: users.member.id }],
+      ['delete', `/teams/${invalidId}/members/${invalidId}`, users.other],
+      ['patch', `/teams/${invalidId}/lead`, users.admin, {
+        newLeadId: users.member.id,
+        previousLeadAction: 'KEEP',
+      }],
+      ['get', `/teams/${invalidId}/delete-preview`, users.other],
+      ['delete', `/teams/${invalidId}`, users.other],
+      ['get', `/admin/resources/${invalidId}/disable-warning`, users.admin],
+      ['post', `/admin/resources/${invalidId}/disable`, users.admin, { expectedCount: 0 }],
+      ['post', `/admin/resources/${invalidId}/enable`, users.admin],
+      ['patch', `/admin/resources/${invalidId}`, users.admin, { name: 'Invalid target' }],
+      ['patch', `/admin/users/${invalidId}`, users.admin, { is_active: false }],
+    ];
+
+    for (const [method, path, actor, body] of requests) {
+      let apiRequest = request(app)[method](path)
+        .set('Authorization', `Bearer ${actor.token}`);
+      if (body) apiRequest = apiRequest.send(body);
+      const response = await apiRequest;
+      expect(response.status, `${method.toUpperCase()} ${path}`).toBe(400);
+    }
+
+    const invalidDate = await request(app)
+      .get(`/resources/${randomUUID()}/availability?date=2026-13-45`)
+      .set('Authorization', `Bearer ${users.other.token}`);
+    expect(invalidDate.status).toBe(400);
+
+    const invalidFilter = await request(app)
+      .get('/resources?date=2026-13-45&startTime=09%3A00&endTime=09%3A30');
+    expect(invalidFilter.status).toBe(400);
+  }, 60_000);
+
+  it('returns a JSON 404 response for unknown routes', async () => {
+    const response = await request(app).get('/route-that-does-not-exist');
+
+    expect(response.status).toBe(404);
+    expect(response.headers['content-type']).toMatch(/application\/json/);
+    expect(response.body).toEqual({ error: 'Route not found' });
+  });
+
+  it('replays identical idempotent requests and rejects a different body with 422', async () => {
+    const resourceId = await createResource();
+    const slot = nextSlot();
+    const idempotencyKey = randomUUID();
+    const body = {
+      resourceId,
+      ...slot,
+      attendees: 2,
+      bookingType: 'PERSONAL',
+    };
+    const first = await request(app)
+      .post('/bookings')
+      .set('Authorization', `Bearer ${users.other.token}`)
+      .set('Idempotency-Key', idempotencyKey)
+      .send(body);
+    const replay = await request(app)
+      .post('/bookings')
+      .set('Authorization', `Bearer ${users.other.token}`)
+      .set('Idempotency-Key', idempotencyKey)
+      .send(body);
+    const mismatch = await request(app)
+      .post('/bookings')
+      .set('Authorization', `Bearer ${users.other.token}`)
+      .set('Idempotency-Key', idempotencyKey)
+      .send({ ...body, attendees: 3 });
+
+    expect(first.status).toBe(201);
+    expect(replay.status).toBe(201);
+    expect(replay.body.id).toBe(first.body.id);
+    expect(mismatch.status).toBe(422);
   }, 60_000);
 
   it('records an admin cancellation with an admin-specific reason', async () => {

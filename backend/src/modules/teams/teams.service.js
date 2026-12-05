@@ -1,5 +1,6 @@
 import { pool } from '../../../db/pool.js';
 import { ApiError } from '../../utils/apiError.js';
+import { escapeLikeWildcards } from '../../utils/escapeLikeWildcards.js';
 
 async function requireTeamLeadOrAdmin(client, user, teamId) {
   const result = await client.query(
@@ -173,10 +174,11 @@ export async function searchUsers(user, query) {
     `SELECT id, email, name, designation
      FROM users
      WHERE is_active = true
-       AND (name ILIKE '%' || $1 || '%' OR email ILIKE '%' || $1 || '%')
+       AND (name ILIKE '%' || $1 || '%' ESCAPE '!'
+         OR email ILIKE '%' || $1 || '%' ESCAPE '!')
      ORDER BY name
      LIMIT 20`,
-    [query]
+    [escapeLikeWildcards(query)]
   );
   return result.rows;
 }

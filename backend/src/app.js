@@ -1,11 +1,17 @@
 import express from 'express';
 import cors from 'cors';
+import helmet from 'helmet';
 import { authenticate } from './middleware/authenticate.js';
 import { requireRole } from './middleware/requireRole.js';
 import errorHandler from './middleware/errorHandler.js';
+import { idParamSchema, teamMemberParamsSchema, validateParams } from './middleware/validateParams.js';
 import { listResources, getResourceAvailability } from './modules/resources/resources.repo.js';
+import {
+  resourceAvailabilityFilterSchema,
+  resourceAvailabilityQuerySchema,
+} from './modules/resources/resources.schema.js';
 import { createBookingSchema } from './modules/bookings/bookings.schema.js';
-import { insertBooking, validateBookingRules } from './modules/bookings/bookings.service.js';
+import { insertBooking } from './modules/bookings/bookings.service.js';
 import { cancelBooking, getDashboard } from './modules/bookings/bookings.service.js';
 import {
   adminReadRateLimit,
@@ -52,6 +58,8 @@ import {
 } from './modules/admin/admin.service.js';
 
 const app = express();
+app.set('trust proxy', 1);
+app.use(helmet());
 const allowedOrigins = process.env.FRONTEND_URL
   ? process.env.FRONTEND_URL.split(',').map((origin) => origin.trim()).filter(Boolean)
   : ['http://localhost:5173'];
@@ -74,32 +82,57 @@ app.get('/me', authenticate, (req, res) => {
 
 app.get('/resources', async (req, res, next) => {
   try {
+    const parsedAvailability = resourceAvailabilityFilterSchema.safeParse({
+      date: req.query.date,
+      startTime: req.query.startTime,
+      endTime: req.query.endTime,
+    });
+    if (!parsedAvailability.success) {
+      return res.status(400).json({
+        error: 'Invalid availability filter',
+        details: parsedAvailability.error.flatten(),
+      });
+    }
+
     const q = req.query.q || null;
     const type = req.query.type || null;
     const limit = req.query.limit || 12;
     const offset = req.query.offset || 0;
 
-    return res.json(await listResources({ q, type, limit, offset }));
+    return res.json(await listResources({
+      q,
+      type,
+      limit,
+      offset,
+      ...parsedAvailability.data,
+    }));
   } catch (err) {
     next(err);
   }
 });
 
-app.get('/resources/:id/availability', authenticate, async (req, res, next) => {
-  try {
-    const { id } = req.params;
-    const { date } = req.query;
+app.get(
+  '/resources/:id/availability',
+  authenticate,
+  validateParams(idParamSchema),
+  async (req, res, next) => {
+    try {
+      const { id } = req.params;
+      const parsedQuery = resourceAvailabilityQuerySchema.safeParse(req.query);
+      if (!parsedQuery.success) {
+        return res.status(400).json({
+          error: 'Invalid date. Use a valid date in YYYY-MM-DD format.',
+          details: parsedQuery.error.flatten(),
+        });
+      }
 
-    if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
-      return res.status(400).json({ error: 'Invalid date format. Use YYYY-MM-DD.' });
+      const availability = await getResourceAvailability(id, parsedQuery.data.date, req.user.id);
+      return res.json(availability);
+    } catch (err) {
+      next(err);
     }
-
-    const availability = await getResourceAvailability(id, date, req.user.id);
-    return res.json(availability);
-  } catch (err) {
-    next(err);
   }
-});
+);
 
 app.post('/bookings', authenticate, bookingAndCancelRateLimit, async (req, res, next) => {
   try {
@@ -111,8 +144,6 @@ app.post('/bookings', authenticate, bookingAndCancelRateLimit, async (req, res, 
         details: parsed.error.flatten(),
       });
     }
-
-    await validateBookingRules(req.user, parsed.data);
 
     const idempotencyKey = req.headers['idempotency-key'];
     const booking = await insertBooking(req.user, {
@@ -126,14 +157,20 @@ app.post('/bookings', authenticate, bookingAndCancelRateLimit, async (req, res, 
   }
 });
 
-app.patch('/bookings/:id/cancel', authenticate, bookingAndCancelRateLimit, async (req, res, next) => {
-  try {
-    const booking = await cancelBooking(req.user, req.params.id);
-    return res.json(booking);
-  } catch (err) {
-    next(err);
+app.patch(
+  '/bookings/:id/cancel',
+  authenticate,
+  validateParams(idParamSchema),
+  bookingAndCancelRateLimit,
+  async (req, res, next) => {
+    try {
+      const booking = await cancelBooking(req.user, req.params.id);
+      return res.json(booking);
+    } catch (err) {
+      next(err);
+    }
   }
-});
+);
 
 app.get('/me/dashboard', authenticate, async (req, res, next) => {
   try {
@@ -163,7 +200,7 @@ app.get('/teams/lead', authenticate, async (req, res, next) => {
   }
 });
 
-app.get('/teams/:id/members', authenticate, async (req, res, next) => {
+app.get('/teams/:id/members', authenticate, validateParams(idParamSchema), async (req, res, next) => {
   try {
     return res.json(await listTeamMembers(req.user, req.params.id));
   } catch (err) {
@@ -194,7 +231,7 @@ app.get('/users/search', authenticate, async (req, res, next) => {
   }
 });
 
-app.post('/teams/:id/members', authenticate, async (req, res, next) => {
+app.post('/teams/:id/members', authenticate, validateParams(idParamSchema), async (req, res, next) => {
   try {
     const parsed = teamMemberSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -208,30 +245,41 @@ app.post('/teams/:id/members', authenticate, async (req, res, next) => {
   }
 });
 
-app.delete('/teams/:id/members/:userId', authenticate, async (req, res, next) => {
-  try {
-    const futureBookings = await removeTeamMember(req.user, req.params.id, req.params.userId);
-    return res.json({ futureBookings });
-  } catch (err) {
-    next(err);
-  }
-});
-
-app.patch('/bookings/:id/attendees', authenticate, bookingAndCancelRateLimit, async (req, res, next) => {
-  try {
-    const parsed = editAttendeesSchema.safeParse(req.body);
-    if (!parsed.success) {
-      return res.status(400).json({ error: 'Invalid request', details: parsed.error.flatten() });
+app.delete(
+  '/teams/:id/members/:userId',
+  authenticate,
+  validateParams(teamMemberParamsSchema),
+  async (req, res, next) => {
+    try {
+      const futureBookings = await removeTeamMember(req.user, req.params.id, req.params.userId);
+      return res.json({ futureBookings });
+    } catch (err) {
+      next(err);
     }
-
-    const booking = await editTeamBookingAttendees(req.user, req.params.id, parsed.data.attendees);
-    return res.json(booking);
-  } catch (err) {
-    next(err);
   }
-});
+);
 
-app.patch('/teams/:id/lead', authenticate, async (req, res, next) => {
+app.patch(
+  '/bookings/:id/attendees',
+  authenticate,
+  validateParams(idParamSchema),
+  bookingAndCancelRateLimit,
+  async (req, res, next) => {
+    try {
+      const parsed = editAttendeesSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ error: 'Invalid request', details: parsed.error.flatten() });
+      }
+
+      const booking = await editTeamBookingAttendees(req.user, req.params.id, parsed.data.attendees);
+      return res.json(booking);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+app.patch('/teams/:id/lead', authenticate, validateParams(idParamSchema), async (req, res, next) => {
   try {
     const parsed = changeLeadSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -250,7 +298,7 @@ app.patch('/teams/:id/lead', authenticate, async (req, res, next) => {
   }
 });
 
-app.get('/teams/:id/delete-preview', authenticate, async (req, res, next) => {
+app.get('/teams/:id/delete-preview', authenticate, validateParams(idParamSchema), async (req, res, next) => {
   try {
     const bookings = await getTeamDeletePreview(req.user, req.params.id);
     return res.json({ futureBookings: bookings });
@@ -259,7 +307,7 @@ app.get('/teams/:id/delete-preview', authenticate, async (req, res, next) => {
   }
 });
 
-app.delete('/teams/:id', authenticate, async (req, res, next) => {
+app.delete('/teams/:id', authenticate, validateParams(idParamSchema), async (req, res, next) => {
   try {
     await deleteTeam(req.user, req.params.id);
     return res.json({ deleted: true });
@@ -281,7 +329,14 @@ app.get('/admin/health', ...requireAdmin, (req, res) => {
 
 app.get('/admin/resources', ...requireAdmin, async (req, res, next) => {
   try {
-    return res.json(await listAdminResources());
+    const requestedLimit = Number(req.query.limit);
+    const requestedOffset = Number(req.query.offset);
+    const limit = Number.isInteger(requestedLimit)
+      ? Math.min(Math.max(requestedLimit, 1), 100)
+      : 25;
+    const offset = Number.isInteger(requestedOffset) ? Math.max(requestedOffset, 0) : 0;
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : null;
+    return res.json(await listAdminResources({ q, limit, offset }));
   } catch (err) {
     next(err);
   }
@@ -301,7 +356,7 @@ app.post('/admin/resources', ...requireAdmin, async (req, res, next) => {
   }
 });
 
-app.get('/admin/resources/:id/disable-warning', ...requireAdmin, async (req, res, next) => {
+app.get('/admin/resources/:id/disable-warning', ...requireAdmin, validateParams(idParamSchema), async (req, res, next) => {
   try {
     return res.json(await getResourceDisableWarning(req.params.id));
   } catch (err) {
@@ -309,7 +364,7 @@ app.get('/admin/resources/:id/disable-warning', ...requireAdmin, async (req, res
   }
 });
 
-app.post('/admin/resources/:id/disable', ...requireAdmin, async (req, res, next) => {
+app.post('/admin/resources/:id/disable', ...requireAdmin, validateParams(idParamSchema), async (req, res, next) => {
   try {
     const parsed = disableResourceSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -324,7 +379,7 @@ app.post('/admin/resources/:id/disable', ...requireAdmin, async (req, res, next)
   }
 });
 
-app.post('/admin/resources/:id/enable', ...requireAdmin, async (req, res, next) => {
+app.post('/admin/resources/:id/enable', ...requireAdmin, validateParams(idParamSchema), async (req, res, next) => {
   try {
     return res.json(await enableResource(req.user.id, req.params.id));
   } catch (err) {
@@ -332,7 +387,7 @@ app.post('/admin/resources/:id/enable', ...requireAdmin, async (req, res, next) 
   }
 });
 
-app.patch('/admin/resources/:id', ...requireAdmin, async (req, res, next) => {
+app.patch('/admin/resources/:id', ...requireAdmin, validateParams(idParamSchema), async (req, res, next) => {
   try {
     const parsed = updateResourceSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -381,7 +436,7 @@ app.get('/admin/users', ...requireAdmin, async (req, res, next) => {
   }
 });
 
-app.patch('/admin/users/:id', ...requireAdmin, async (req, res, next) => {
+app.patch('/admin/users/:id', ...requireAdmin, validateParams(idParamSchema), async (req, res, next) => {
   try {
     const parsed = updateUserStatusSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -408,6 +463,7 @@ app.get('/admin/audit-logs', ...requireAdmin, async (req, res, next) => {
   }
 });
 
+app.use((req, res) => res.status(404).json({ error: 'Route not found' }));
 app.use(errorHandler);
 
 export default app;

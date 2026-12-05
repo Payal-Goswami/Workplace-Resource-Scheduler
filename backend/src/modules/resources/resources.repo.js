@@ -1,25 +1,53 @@
 import { pool } from '../../../db/pool.js';
 import { istToUtc } from '../../utils/time.js';
+import { escapeLikeWildcards } from '../../utils/escapeLikeWildcards.js';
 import { generateDaySlots, overlaps } from './slots.js';
 
-export async function listResources({ q, type, limit = 12, offset = 0 }) {
+export async function listResources({
+  q,
+  type,
+  date,
+  startTime,
+  endTime,
+  limit = 12,
+  offset = 0,
+}) {
   const parsedLimit = Number(limit);
   const parsedOffset = Number(offset);
   const safeLimit = Math.min(Math.max(Number.isInteger(parsedLimit) ? parsedLimit : 12, 1), 50);
   const safeOffset = Math.max(Number.isInteger(parsedOffset) ? parsedOffset : 0, 0);
   const normalizedType = type ? type.toUpperCase() : null;
+  const filterStart = date && startTime && endTime
+    ? istToUtc(date, startTime).toISOString()
+    : null;
+  const filterEnd = date && startTime && endTime
+    ? istToUtc(date, endTime).toISOString()
+    : null;
 
   const { rows } = await pool.query(
     `
       SELECT id, name, type, capacity, description, image_path, block, floor, room_number
       FROM resources
       WHERE is_active = true
-        AND ($1::text IS NULL OR name ILIKE '%' || $1 || '%' OR description ILIKE '%' || $1 || '%')
+        AND ($1::text IS NULL
+          OR name ILIKE '%' || $1 || '%' ESCAPE '!'
+          OR description ILIKE '%' || $1 || '%' ESCAPE '!')
         AND ($2::text IS NULL OR type::text = $2)
+        AND (
+          $3::timestamptz IS NULL
+          OR NOT EXISTS (
+            SELECT 1
+            FROM bookings b
+            WHERE b.resource_id = resources.id
+              AND b.status = 'CONFIRMED'
+              AND b.start_time < $4
+              AND b.end_time > $3
+          )
+        )
       ORDER BY name
-      LIMIT $3 OFFSET $4
+      LIMIT $5 OFFSET $6
     `,
-    [q || null, normalizedType, safeLimit + 1, safeOffset]
+    [q ? escapeLikeWildcards(q) : null, normalizedType, filterStart, filterEnd, safeLimit + 1, safeOffset]
   );
 
   const items = rows.slice(0, safeLimit);

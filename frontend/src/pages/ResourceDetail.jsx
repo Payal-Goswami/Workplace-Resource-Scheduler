@@ -7,6 +7,18 @@ import { api } from '../lib/api';
 import { useAuth } from '../auth/AuthProvider';
 import { getIndiaDate, getTodayInIndia } from '../lib/formatters';
 
+function createIdempotencyKey() {
+  const cryptoApi = globalThis.crypto;
+  if (typeof cryptoApi?.randomUUID === 'function') return cryptoApi.randomUUID();
+
+  if (typeof cryptoApi?.getRandomValues === 'function') {
+    const bytes = cryptoApi.getRandomValues(new Uint8Array(16));
+    return [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+  }
+
+  return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
 export default function ResourceDetail() {
   const { id } = useParams();
   const [searchParams] = useSearchParams();
@@ -139,7 +151,7 @@ export default function ResourceDetail() {
     };
     const signature = JSON.stringify(body);
     if (idempotencyRequest.current?.signature !== signature) {
-      idempotencyRequest.current = { signature, key: crypto.randomUUID() };
+      idempotencyRequest.current = { signature, key: createIdempotencyKey() };
     }
     bookingMutation.mutate({
       body,
@@ -190,6 +202,7 @@ export default function ResourceDetail() {
                   setDate(event.target.value);
                 }}
               />
+              <span className="helper-text">Bookings open up to 14 days ahead.</span>
             </label>
           </div>
         </article>
